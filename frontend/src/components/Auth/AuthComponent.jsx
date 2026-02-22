@@ -1,9 +1,9 @@
-import React, { useState } from "react";
+import React, { useState, useMemo } from "react";
 import { useNavigate, Link } from "react-router-dom";
 import aboutVideo2 from "/about_video2.mp4";
 import {
   Mail, Lock, Eye, EyeOff, LogIn, UserPlus,
-  ArrowLeft, KeyRound, ShieldCheck,
+  ArrowLeft, KeyRound, ShieldCheck, Check, X,
 } from "lucide-react";
 import toast, { Toaster } from "react-hot-toast";
 import "./auth.css";
@@ -14,12 +14,98 @@ import {
 } from "../../api/auth";
 import { useAuth } from "../../context/AuthContext";
 
+// ─── Validation helpers ──────────────────────────────────────────────────────
+
+const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+
+const passwordChecks = [
+  { id: "length",    label: "At least 8 characters",          test: (p) => p.length >= 8 },
+  { id: "upper",     label: "One uppercase letter",           test: (p) => /[A-Z]/.test(p) },
+  { id: "lower",     label: "One lowercase letter",           test: (p) => /[a-z]/.test(p) },
+  { id: "number",    label: "One number",                     test: (p) => /\d/.test(p) },
+  { id: "special",   label: "One special character (@$!%*?&)", test: (p) => /[@$!%*?&]/.test(p) },
+];
+
+function getStrength(password) {
+  if (!password) return { score: 0, label: "", color: "" };
+  const passed = passwordChecks.filter((c) => c.test(password)).length;
+  if (passed <= 1) return { score: 1, label: "Very weak",  color: "#ef4444" };
+  if (passed === 2) return { score: 2, label: "Weak",       color: "#f97316" };
+  if (passed === 3) return { score: 3, label: "Fair",       color: "#eab308" };
+  if (passed === 4) return { score: 4, label: "Strong",     color: "#22c55e" };
+  return                  { score: 5, label: "Very strong", color: "#10b981" };
+}
+
+// ─── Inline validation row ───────────────────────────────────────────────────
+
+function ValidationRow({ passed, label }) {
+  return (
+    <div className={`validation-row ${passed ? "pass" : "fail"}`}>
+      {passed ? <Check size={12} /> : <X size={12} />}
+      <span>{label}</span>
+    </div>
+  );
+}
+
+// ─── Email validation indicator ─────────────────────────────────────────────
+
+function EmailValidation({ email }) {
+  if (!email) return null;
+  const valid = isValidEmail(email);
+  return (
+    <div className="validation-hint">
+      <ValidationRow passed={valid} label={valid ? "Valid email address" : "Enter a valid email (e.g. user@example.com)"} />
+    </div>
+  );
+}
+
+// ─── Password strength + checklist ──────────────────────────────────────────
+
+function PasswordStrength({ password }) {
+  if (!password) return null;
+  const strength = getStrength(password);
+
+  return (
+    <div className="password-strength-wrap">
+      {/* Segmented bar */}
+      <div className="strength-bar-row">
+        {[1, 2, 3, 4, 5].map((seg) => (
+          <div
+            key={seg}
+            className="strength-segment"
+            style={{
+              background: seg <= strength.score ? strength.color : "rgba(255,255,255,0.1)",
+            }}
+          />
+        ))}
+        <span className="strength-label" style={{ color: strength.color }}>
+          {strength.label}
+        </span>
+      </div>
+
+      {/* Individual checks */}
+      <div className="validation-hint">
+        {passwordChecks.map((c) => (
+          <ValidationRow key={c.id} passed={c.test(password)} label={c.label} />
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// ─── ForgotStep1 ─────────────────────────────────────────────────────────────
+
 function ForgotStep1({ onBack, onNext }) {
   const [email, setEmail]     = useState("");
   const [loading, setLoading] = useState(false);
+  const [touched, setTouched] = useState(false);
+
+  const emailOk = isValidEmail(email);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    setTouched(true);
+    if (!emailOk) return;
     setLoading(true);
     try {
       await requestPasswordReset(email);
@@ -45,9 +131,11 @@ function ForgotStep1({ onBack, onNext }) {
       <div className="fields">
         <div className="field-wrapper">
           <Mail />
-          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+          <input type="email" value={email}
+            onChange={(e) => { setEmail(e.target.value); setTouched(true); }}
             placeholder="Email Address" required autoComplete="email" />
         </div>
+        {touched && <EmailValidation email={email} />}
         <button type="submit" className="submit-btn" disabled={loading}>
           {loading ? <span className="spinner" /> : <>Send Reset Code</>}
         </button>
@@ -55,6 +143,8 @@ function ForgotStep1({ onBack, onNext }) {
     </form>
   );
 }
+
+// ─── ForgotStep2 ─────────────────────────────────────────────────────────────
 
 function ForgotStep2({ email, onBack, onNext }) {
   const [otp, setOtp]         = useState("");
@@ -104,17 +194,24 @@ function ForgotStep2({ email, onBack, onNext }) {
   );
 }
 
+// ─── ForgotStep3 ─────────────────────────────────────────────────────────────
+
 function ForgotStep3({ resetToken, onDone }) {
   const [password, setPassword]     = useState("");
   const [confirm, setConfirm]       = useState("");
   const [showPw, setShowPw]         = useState(false);
   const [showCnf, setShowCnf]       = useState(false);
   const [loading, setLoading]       = useState(false);
+  const [touched, setTouched]       = useState(false);
+
+  const allChecksPassed = passwordChecks.every((c) => c.test(password));
+  const passwordsMatch  = password === confirm;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (password !== confirm) return toast.error("Passwords do not match");
-    if (password.length < 6)  return toast.error("Password must be at least 6 characters");
+    setTouched(true);
+    if (!allChecksPassed) return;
+    if (!passwordsMatch) return;
     setLoading(true);
     try {
       await resetPassword(resetToken, password);
@@ -138,21 +235,29 @@ function ForgotStep3({ resetToken, onDone }) {
         <div className="field-wrapper">
           <Lock />
           <input type={showPw ? "text" : "password"} value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            placeholder="New Password" required minLength={6} autoComplete="new-password" />
+            onChange={(e) => { setPassword(e.target.value); setTouched(true); }}
+            placeholder="New Password" required autoComplete="new-password" />
           <button type="button" className="password-toggle" onClick={() => setShowPw(!showPw)}>
             {showPw ? <EyeOff /> : <Eye />}
           </button>
         </div>
+        {password && <PasswordStrength password={password} />}
+
         <div className="field-wrapper">
           <Lock />
           <input type={showCnf ? "text" : "password"} value={confirm}
             onChange={(e) => setConfirm(e.target.value)}
-            placeholder="Confirm Password" required minLength={6} autoComplete="new-password" />
+            placeholder="Confirm Password" required autoComplete="new-password" />
           <button type="button" className="password-toggle" onClick={() => setShowCnf(!showCnf)}>
             {showCnf ? <EyeOff /> : <Eye />}
           </button>
         </div>
+        {confirm && (
+          <div className="validation-hint">
+            <ValidationRow passed={passwordsMatch} label={passwordsMatch ? "Passwords match" : "Passwords do not match"} />
+          </div>
+        )}
+
         <button type="submit" className="submit-btn" disabled={loading}>
           {loading ? <span className="spinner" /> : <>Reset Password</>}
         </button>
@@ -160,6 +265,8 @@ function ForgotStep3({ resetToken, onDone }) {
     </form>
   );
 }
+
+// ─── VerifyEmailStep ──────────────────────────────────────────────────────────
 
 function VerifyEmailStep({ email, onBack, onVerified }) {
   const [otp, setOtp]             = useState("");
@@ -238,6 +345,8 @@ function VerifyEmailStep({ email, onBack, onVerified }) {
   );
 }
 
+// ─── Main AuthComponent ───────────────────────────────────────────────────────
+
 export default function AuthComponent() {
   const [view, setView]                         = useState("login");
   const [forgotEmail, setForgotEmail]           = useState("");
@@ -247,29 +356,41 @@ export default function AuthComponent() {
   const [showPassword, setShowPassword]         = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
   const [loading, setLoading]                   = useState(false);
+  const [touched, setTouched]                   = useState({ email: false, password: false, confirm: false });
   const [formData, setFormData]                 = useState({ email: "", password: "", confirmPassword: "" });
 
-  const navigate    = useNavigate();
-  
-  const { signIn }  = useAuth();
+  const navigate = useNavigate();
+  const { signIn } = useAuth();
 
   const isLogin = view === "login";
 
-  const resetForm = () =>
+  const resetForm = () => {
     setFormData({ email: "", password: "", confirmPassword: "" });
+    setTouched({ email: false, password: false, confirm: false });
+  };
 
-  const handleInputChange = (e) =>
-    setFormData({ ...formData, [e.target.name]: e.target.value });
+  const handleInputChange = (e) => {
+    const { name, value } = e.target;
+    setFormData({ ...formData, [name]: value });
+    setTouched({ ...touched, [name === "confirmPassword" ? "confirm" : name]: true });
+  };
+
+  const emailOk        = isValidEmail(formData.email);
+  const allPassChecks  = passwordChecks.every((c) => c.test(formData.password));
+  const passwordsMatch = formData.password === formData.confirmPassword;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
     e.stopPropagation();
+    setTouched({ email: true, password: true, confirm: true });
+
+    if (!emailOk) return;
+
     setLoading(true);
 
     if (isLogin) {
       try {
         const data = await login(formData.email, formData.password);
-        // ✅ signIn sets user + fetches fresh profile in one shot
         await signIn(data);
         toast.success("Login successful!");
         resetForm();
@@ -282,13 +403,8 @@ export default function AuthComponent() {
       return;
     }
 
-    if (formData.password !== formData.confirmPassword) {
-      toast.error("Passwords do not match!");
-      setLoading(false);
-      return;
-    }
-    if (formData.password.length < 6) {
-      toast.error("Password must be at least 6 characters!");
+    // Registration
+    if (!allPassChecks || !passwordsMatch) {
       setLoading(false);
       return;
     }
@@ -310,7 +426,6 @@ export default function AuthComponent() {
     setLoading(true);
     try {
       const data = await register(pendingEmail, pendingPassword);
-     
       await signIn(data);
       toast.success("Account created!");
       resetForm();
@@ -387,18 +502,21 @@ export default function AuthComponent() {
           </div>
 
           <div className="fields">
+            {/* Email */}
             <div className="field-wrapper">
               <Mail />
               <input type="email" name="email" value={formData.email}
                 onChange={handleInputChange} placeholder="Email Address"
                 required autoComplete="email" />
             </div>
+            {touched.email && <EmailValidation email={formData.email} />}
 
+            {/* Password */}
             <div className="field-wrapper">
               <Lock />
               <input type={showPassword ? "text" : "password"} name="password"
                 value={formData.password} onChange={handleInputChange}
-                placeholder="Password" required minLength={6}
+                placeholder="Password" required
                 autoComplete={isLogin ? "current-password" : "new-password"} />
               <button type="button" className="password-toggle"
                 onClick={() => setShowPassword(!showPassword)}
@@ -407,19 +525,35 @@ export default function AuthComponent() {
               </button>
             </div>
 
+            {/* Password strength — register only */}
+            {!isLogin && formData.password && (
+              <PasswordStrength password={formData.password} />
+            )}
+
+            {/* Confirm password — register only */}
             {!isLogin && (
-              <div className="field-wrapper">
-                <Lock />
-                <input type={showConfirmPassword ? "text" : "password"}
-                  name="confirmPassword" value={formData.confirmPassword}
-                  onChange={handleInputChange} placeholder="Confirm Password"
-                  required={!isLogin} minLength={6} autoComplete="new-password" />
-                <button type="button" className="password-toggle"
-                  onClick={() => setShowConfirmPassword(!showConfirmPassword)}
-                  aria-label="Toggle confirm password visibility">
-                  {showConfirmPassword ? <EyeOff /> : <Eye />}
-                </button>
-              </div>
+              <>
+                <div className="field-wrapper">
+                  <Lock />
+                  <input type={showConfirmPassword ? "text" : "password"}
+                    name="confirmPassword" value={formData.confirmPassword}
+                    onChange={handleInputChange} placeholder="Confirm Password"
+                    required minLength={6} autoComplete="new-password" />
+                  <button type="button" className="password-toggle"
+                    onClick={() => setShowConfirmPassword(!showConfirmPassword)}
+                    aria-label="Toggle confirm password visibility">
+                    {showConfirmPassword ? <EyeOff /> : <Eye />}
+                  </button>
+                </div>
+                {touched.confirm && formData.confirmPassword && (
+                  <div className="validation-hint">
+                    <ValidationRow
+                      passed={passwordsMatch}
+                      label={passwordsMatch ? "Passwords match" : "Passwords do not match"}
+                    />
+                  </div>
+                )}
+              </>
             )}
 
             <button type="submit" className="submit-btn" disabled={loading}>

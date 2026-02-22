@@ -359,6 +359,73 @@
     transform: rotate(360deg);
   }
 }
+/* ─── Inline validation checks ──────────────────────────────────────────────── */
+
+.validation-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: -8px;  
+  padding: 0 4px;
+}
+
+.validation-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font);
+  font-size: 12px;
+  line-height: 1.3;
+  transition: color 0.2s ease;
+}
+
+.validation-row.pass {
+  color: #22c55e;
+}
+
+.validation-row.fail {
+  color: rgba(255, 255, 255, 0.4);
+}
+
+.validation-row svg {
+  flex-shrink: 0;
+  width: 12px;
+  height: 12px;
+}
+
+/* ─── Password strength bar ─────────────────────────────────────────────────── */
+
+.password-strength-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: -8px;
+}
+
+.strength-bar-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 0 4px;
+}
+
+.strength-segment {
+  flex: 1;
+  height: 4px;
+  border-radius: 99px;
+  transition: background 0.3s ease;
+}
+
+.strength-label {
+  font-family: var(--font);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  min-width: 72px;
+  text-align: right;
+  transition: color 0.3s ease;
+}
 
 
 
