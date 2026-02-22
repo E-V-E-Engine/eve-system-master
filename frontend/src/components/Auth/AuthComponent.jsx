@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import aboutVideo2 from "/about_video2.mp4";
 import {
   Mail, Lock, Eye, EyeOff, LogIn, UserPlus,
@@ -13,8 +13,6 @@ import {
   sendVerificationCode, verifyEmailCode,
 } from "../../api/auth";
 import { useAuth } from "../../context/AuthContext";
-
-// ─── Forgot Password Sub-views ─────────────────────────────────────────────
 
 function ForgotStep1({ onBack, onNext }) {
   const [email, setEmail]     = useState("");
@@ -163,11 +161,9 @@ function ForgotStep3({ resetToken, onDone }) {
   );
 }
 
-// ─── Email Verification Step (shown after register form fill) ──────────────
-
 function VerifyEmailStep({ email, onBack, onVerified }) {
-  const [otp, setOtp]         = useState("");
-  const [loading, setLoading] = useState(false);
+  const [otp, setOtp]             = useState("");
+  const [loading, setLoading]     = useState(false);
   const [resending, setResending] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -242,22 +238,20 @@ function VerifyEmailStep({ email, onBack, onVerified }) {
   );
 }
 
-// ─── Main Auth Component ───────────────────────────────────────────────────
-
 export default function AuthComponent() {
-  // "login" | "register" | "verify-email" | "forgot-1" | "forgot-2" | "forgot-3"
-  const [view, setView]             = useState("login");
+  const [view, setView]                         = useState("login");
   const [forgotEmail, setForgotEmail]           = useState("");
   const [forgotResetToken, setForgotResetToken] = useState("");
   const [pendingEmail, setPendingEmail]         = useState("");
   const [pendingPassword, setPendingPassword]   = useState("");
-
-  const [showPassword, setShowPassword]               = useState(false);
+  const [showPassword, setShowPassword]         = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [loading, setLoading]                         = useState(false);
-  const navigate   = useNavigate();
-  const [formData, setFormData] = useState({ email: "", password: "", confirmPassword: "" });
-  const { setUser } = useAuth();
+  const [loading, setLoading]                   = useState(false);
+  const [formData, setFormData]                 = useState({ email: "", password: "", confirmPassword: "" });
+
+  const navigate    = useNavigate();
+  
+  const { signIn }  = useAuth();
 
   const isLogin = view === "login";
 
@@ -267,7 +261,6 @@ export default function AuthComponent() {
   const handleInputChange = (e) =>
     setFormData({ ...formData, [e.target.name]: e.target.value });
 
-  // ── Register: first send OTP, then show verify step ──────────────────────
   const handleSubmit = async (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -276,7 +269,8 @@ export default function AuthComponent() {
     if (isLogin) {
       try {
         const data = await login(formData.email, formData.password);
-        setUser(data);
+        // ✅ signIn sets user + fetches fresh profile in one shot
+        await signIn(data);
         toast.success("Login successful!");
         resetForm();
         setTimeout(() => navigate("/dashboard"), 500);
@@ -288,7 +282,6 @@ export default function AuthComponent() {
       return;
     }
 
-    // Register path — validate first
     if (formData.password !== formData.confirmPassword) {
       toast.error("Passwords do not match!");
       setLoading(false);
@@ -300,7 +293,6 @@ export default function AuthComponent() {
       return;
     }
 
-    // Send verification OTP
     try {
       await sendVerificationCode(formData.email);
       toast.success("Verification code sent to your email!");
@@ -314,12 +306,12 @@ export default function AuthComponent() {
     }
   };
 
-  // Called after OTP verified — actually creates the account
   const handleEmailVerified = async () => {
     setLoading(true);
     try {
       const data = await register(pendingEmail, pendingPassword);
-      setUser(data);
+     
+      await signIn(data);
       toast.success("Account created!");
       resetForm();
       setTimeout(() => navigate("/dashboard"), 500);
@@ -333,7 +325,6 @@ export default function AuthComponent() {
   const isForgotView = view.startsWith("forgot");
 
   const renderRight = () => {
-    // ── Email verification step ────────────────────────────────────────────
     if (view === "verify-email")
       return (
         <VerifyEmailStep
@@ -343,7 +334,6 @@ export default function AuthComponent() {
         />
       );
 
-    // ── Forgot password steps ──────────────────────────────────────────────
     if (view === "forgot-1")
       return (
         <ForgotStep1
@@ -369,7 +359,6 @@ export default function AuthComponent() {
         />
       );
 
-    // ── Default: login / register ──────────────────────────────────────────
     return (
       <>
         {!isForgotView && (
@@ -445,13 +434,18 @@ export default function AuthComponent() {
             </button>
           </div>
 
-          {isLogin && (
+          {isLogin ? (
             <div className="forgot-password">
               <button type="button" className="forgot-link"
                 onClick={() => setView("forgot-1")}>
                 Forgot Password?
               </button>
             </div>
+          ) : (
+            <p className="terms mt-2">
+              By signing up, you agree to our{" "}
+              <Link to="/terms" className="forgot-link">terms and conditions</Link>
+            </p>
           )}
         </form>
       </>

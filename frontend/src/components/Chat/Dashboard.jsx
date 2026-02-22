@@ -1,3 +1,5 @@
+import React from "react";
+
 import { useRef, useEffect, useState, useCallback, useMemo } from "react";
 import "./Dashboard.css";
 import {
@@ -312,7 +314,6 @@ function downloadFile(fileData) {
   }
 }
 
-// Prefix relative avatar URLs with backend origin
 const BACKEND = "http://localhost:8000";
 function resolveAvatarUrl(url) {
   if (!url) return null;
@@ -393,8 +394,15 @@ function MessageBubble({ message, conversationId, userAvatarUrl }) {
                 <img
                   src={userAvatarUrl}
                   alt="You"
-                  style={{ width: "100%", height: "100%", objectFit: "cover", borderRadius: "inherit" }}
-                  onError={(e) => { e.target.style.display = "none"; }}
+                  style={{
+                    width: "100%",
+                    height: "100%",
+                    objectFit: "cover",
+                    borderRadius: "inherit",
+                  }}
+                  onError={(e) => {
+                    e.target.style.display = "none";
+                  }}
                 />
               ) : (
                 <span className="avatar-text">You</span>
@@ -434,11 +442,13 @@ export default function Dashboard() {
   const [inputValue, setInputValue] = useState("");
   const [uploadedFiles, setUploadedFiles] = useState([]);
 
- 
-  const greetingIdxRef = useRef(Math.floor(Math.random() * namedGreetings.length));
-  const anonIdxRef     = useRef(Math.floor(Math.random() * anonymousGreetings.length));
+  const greetingIdxRef = useRef(
+    Math.floor(Math.random() * namedGreetings.length),
+  );
+  const anonIdxRef = useRef(
+    Math.floor(Math.random() * anonymousGreetings.length),
+  );
 
-  // Recomputes whenever profile.full_name changes (e.g. after saving in UserProfile)
   const welcomeGreeting = useMemo(() => {
     const name = profile?.full_name?.trim();
     if (name) return namedGreetings[greetingIdxRef.current](name);
@@ -458,10 +468,9 @@ export default function Dashboard() {
   const scrollRef = useRef(null);
   const userJustSentRef = useRef(false);
 
-  
   const userAvatarUrl = resolveAvatarUrl(profile?.pfp_url);
 
-  // Add/remove body class to hide footer while dashboard is mounted
+  
   useEffect(() => {
     document.body.classList.add("dashboard-active");
     return () => document.body.classList.remove("dashboard-active");
@@ -475,7 +484,7 @@ export default function Dashboard() {
     el.style.height = el.scrollHeight + "px";
   }, [inputValue]);
 
-  // Scroll to bottom helper — operates directly on our div
+  // Scroll to bottom helper 
   const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
@@ -679,9 +688,7 @@ export default function Dashboard() {
           </div>
         ) : !hasStartedChat ? (
           <div className="welcome-screen">
-            <h1 className="welcome-text">
-              {welcomeGreeting}
-            </h1>
+            <h1 className="welcome-text">{welcomeGreeting}</h1>
             <p className="welcome-subtitle">{currentWelcome}</p>
             <div className="video-container">
               <video
@@ -709,10 +716,7 @@ export default function Dashboard() {
             </div>
           </div>
         ) : (
-          <div
-            ref={scrollRef}
-            className="messages-container"
-          >
+          <div ref={scrollRef} className="messages-container">
             <div className="messages-inner">
               {messages.map((msg) => (
                 <MessageBubble

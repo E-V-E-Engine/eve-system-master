@@ -79,10 +79,7 @@ const About = () => {
               Hybrid Worker Architecture Efficient mix of generalist and
               specialist AI nodes
             </li>
-            <li>
-              Zero-Lag Intelligence Synthetic warm-up ensures optimization from
-              first interaction
-            </li>
+            
             <li>
               Context Continuity Seamless multi-turn interactions with session
               memory

@@ -447,8 +447,8 @@
 }
 /* ─── ADD THESE RULES TO YOUR EXISTING auth.css ────────────────────────────── */
 
-/* Forgot password link (replaces the <a> tag approach) */
-.forgot-link {
+
+.forgot-link, .terms {
   background: none;
   border: none;
   cursor: pointer;
@@ -459,6 +459,7 @@
   transition: color 0.2s ease;
   text-decoration: underline;
   text-decoration-color: transparent;
+  text-align: center;
 }
 .forgot-link:hover {
   color: #FF14A5;

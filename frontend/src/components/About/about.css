@@ -190,7 +190,7 @@
 
 .about .exists .media > * {
   position: absolute;
-  top: 50%;
+  top: 35%;
   left: 50%;
   transform: translate3d(-50%, -50%, 0);
   object-fit: cover;

@@ -2,7 +2,7 @@ import { Routes, Route, Navigate } from "react-router-dom";
 import { AuthProvider } from "./context/AuthContext";
 import ProtectedRoute from "./routes/ProtectedRoute";
 import GuestRoute from "./routes/GuestRoute";
-
+import React from "react";
 import Navbar from "./components/Navigation/Navbar";
 import Footer from "./components/Footer/Footer";
 import Main from "./components/Home/Main";
