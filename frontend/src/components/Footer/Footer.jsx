@@ -61,9 +61,7 @@ export default function Footer() {
           </a>
 
           <div className="footer-legal">
-            <Link to="/terms" className="footer-legal-link">Terms &amp; Conditions</Link>
-            <span className="footer-dot">·</span>
-            <a href="#" className="footer-legal-link">Privacy Policy</a>
+            <Link to="/terms" className="footer-legal-link">Terms &amp; Conditions and Privacy Policy</Link>
             <span className="footer-dot">·</span>
             <span className="footer-copy">© {new Date().getFullYear()} EVE</span>
           </div>
