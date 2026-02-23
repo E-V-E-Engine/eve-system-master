@@ -568,7 +568,99 @@
 .forgot-form {
   animation: fadeInUp 0.28s ease-out;
 }
+/* ─── Terms & Conditions Checkbox ──── */
 
+.terms-checkbox-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: -4px;
+}
+
+.terms-checkbox-label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+
+/* Hide the native checkbox */
+.terms-checkbox {
+  position: absolute;
+  opacity: 0;
+  width: 0;
+  height: 0;
+  pointer-events: none;
+}
+
+/* Custom checkbox box */
+.terms-checkbox-custom {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  width: 18px;
+  height: 18px;
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.05);
+  transition: all 0.2s ease;
+  position: relative;
+  flex-shrink: 0;
+}
+
+/* Checkmark (hidden by default) */
+.terms-checkbox-custom::after {
+  content: '';
+  position: absolute;
+  left: 5px;
+  top: 2px;
+  width: 5px;
+  height: 9px;
+  border: 2px solid #ff14a5;
+  border-top: none;
+  border-left: none;
+  transform: rotate(45deg);
+  opacity: 0;
+  transition: opacity 0.2s ease;
+}
+
+/* Checked state — driven by sibling */
+.terms-checkbox:checked + .terms-checkbox-custom {
+  background: rgba(255, 20, 165, 0.15);
+  border-color: rgba(255, 20, 165, 0.7);
+  box-shadow: 0 0 0 3px rgba(255, 20, 165, 0.1);
+}
+
+.terms-checkbox:checked + .terms-checkbox-custom::after {
+  opacity: 1;
+}
+
+/* Hover state */
+.terms-checkbox-label:hover .terms-checkbox-custom {
+  border-color: rgba(255, 20, 165, 0.45);
+  background: rgba(255, 20, 165, 0.05);
+}
+
+/* Label text */
+.terms-checkbox-text {
+  font-family: var(--font);
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.45);
+  line-height: 1.4;
+}
+
+.terms-checkbox-text .forgot-link {
+  font-size: 13px;
+  color: rgba(255, 255, 255, 0.55);
+  text-decoration-color: rgba(255, 20, 165, 0.3);
+  text-decoration: underline;
+}
+
+.terms-checkbox-text .forgot-link:hover {
+  color: #ff14a5;
+}
 @keyframes fadeInUp {
   from { opacity: 0; transform: translateY(10px); }
   to   { opacity: 1; transform: translateY(0); }

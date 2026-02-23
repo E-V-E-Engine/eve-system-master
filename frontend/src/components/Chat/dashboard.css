@@ -350,7 +350,7 @@
 .message-bubble-wrapper {
   display: flex;
   flex-direction: column;
-  max-width: min(90%, 750px);
+  max-width: min(100%, 880px);
   min-width: 0;
 }
 

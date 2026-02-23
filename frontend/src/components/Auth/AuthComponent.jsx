@@ -358,6 +358,8 @@ export default function AuthComponent() {
   const [loading, setLoading]                   = useState(false);
   const [touched, setTouched]                   = useState({ email: false, password: false, confirm: false });
   const [formData, setFormData]                 = useState({ email: "", password: "", confirmPassword: "" });
+  const [termsAccepted, setTermsAccepted]       = useState(false);
+  const [termsTouched, setTermsTouched]         = useState(false);
 
   const navigate = useNavigate();
   const { signIn } = useAuth();
@@ -367,6 +369,8 @@ export default function AuthComponent() {
   const resetForm = () => {
     setFormData({ email: "", password: "", confirmPassword: "" });
     setTouched({ email: false, password: false, confirm: false });
+    setTermsAccepted(false);
+    setTermsTouched(false);
   };
 
   const handleInputChange = (e) => {
@@ -404,7 +408,8 @@ export default function AuthComponent() {
     }
 
     // Registration
-    if (!allPassChecks || !passwordsMatch) {
+    setTermsTouched(true);
+    if (!allPassChecks || !passwordsMatch || !termsAccepted) {
       setLoading(false);
       return;
     }
@@ -553,6 +558,30 @@ export default function AuthComponent() {
                     />
                   </div>
                 )}
+
+                {/* Terms & Conditions checkbox */}
+                <div className="terms-checkbox-wrap">
+                  <label className="terms-checkbox-label">
+                    <input
+                      type="checkbox"
+                      className="terms-checkbox"
+                      checked={termsAccepted}
+                      onChange={(e) => { setTermsAccepted(e.target.checked); setTermsTouched(true); }}
+                    />
+                    <span className="terms-checkbox-custom" />
+                    <span className="terms-checkbox-text">
+                      I agree to the{" "}
+                      <Link to="/terms" className="forgot-link" style={{ display: "inline" }}>
+                        terms and conditions
+                      </Link>
+                    </span>
+                  </label>
+                  {termsTouched && !termsAccepted && (
+                    <div className="validation-hint" style={{ marginTop: "4px" }}>
+                      <ValidationRow passed={false} label="You must accept the terms and conditions" />
+                    </div>
+                  )}
+                </div>
               </>
             )}
 
@@ -568,18 +597,13 @@ export default function AuthComponent() {
             </button>
           </div>
 
-          {isLogin ? (
+          {isLogin && (
             <div className="forgot-password">
               <button type="button" className="forgot-link"
                 onClick={() => setView("forgot-1")}>
                 Forgot Password?
               </button>
             </div>
-          ) : (
-            <p className="terms mt-2">
-              By signing up, you agree to our{" "}
-              <Link to="/terms" className="forgot-link">terms and conditions</Link>
-            </p>
           )}
         </form>
       </>
