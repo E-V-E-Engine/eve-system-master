@@ -5,6 +5,7 @@ Includes: Users, Profiles, AI_Agents, Tasks, Assignments, Results, Context, Perf
 """
 import psycopg2
 from psycopg2.extras import RealDictCursor
+from psycopg2.pool import ThreadedConnectionPool
 from datetime import datetime, timezone
 from typing import List, Dict, Optional
 import json
@@ -12,31 +13,99 @@ import os
 from core.config import DB_CONFIG
 
 # =============================================================================
-# CONNECTION MANAGEMENT
+# CONNECTION POOL
 # =============================================================================
 
-def get_connection():
-    """Get database connection with improved SSL handling"""
-    try:
-        db_config = DB_CONFIG.copy()
+_pool: ThreadedConnectionPool = None
 
-        if 'sslrootcert' in db_config and db_config['sslrootcert']:
-            if db_config.get('sslmode') != 'disable':
-                if not os.path.isabs(db_config['sslrootcert']):
-                    db_config['sslrootcert'] = os.path.join(
-                        os.path.dirname(__file__),
-                        db_config['sslrootcert']
-                    )
 
-        if db_config.get('sslmode') == 'disable':
-            db_config.pop('sslrootcert', None)
+def _prepare_db_config() -> dict:
+    """Return a sanitised copy of DB_CONFIG with resolved SSL paths."""
+    db_config = DB_CONFIG.copy()
+    if 'sslrootcert' in db_config and db_config['sslrootcert']:
+        if db_config.get('sslmode') != 'disable':
+            if not os.path.isabs(db_config['sslrootcert']):
+                db_config['sslrootcert'] = os.path.join(
+                    os.path.dirname(__file__),
+                    db_config['sslrootcert']
+                )
+    if db_config.get('sslmode') == 'disable':
+        db_config.pop('sslrootcert', None)
+    return db_config
 
-        conn = psycopg2.connect(
+
+def _get_pool() -> ThreadedConnectionPool:
+    """Return the global connection pool, creating it on first call."""
+    global _pool
+    if _pool is None or _pool.closed:
+        db_config = _prepare_db_config()
+        _pool = ThreadedConnectionPool(
+            minconn=1,
+            maxconn=10,          # keep well under Aiven's limit
             cursor_factory=RealDictCursor,
             **db_config
         )
-        return conn
+    return _pool
+
+
+class _PooledConnection:
+    """
+    Thin wrapper around a psycopg2 connection borrowed from the pool.
+    Calling .close() returns the connection to the pool rather than
+    destroying it, so existing ``conn.close()`` calls throughout the
+    codebase work as normal drop-in replacements.
+    """
+
+    def __init__(self, conn, pool: ThreadedConnectionPool):
+        self._conn = conn
+        self._pool = pool
+
+    # ── transparent attribute delegation ──────────────────────────────────
+    def __getattr__(self, name):
+        return getattr(self._conn, name)
+
+    # ── context-manager support ───────────────────────────────────────────
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        if exc_type:
+            try:
+                self._conn.rollback()
+            except Exception:
+                pass
+        self.close()
+
+    # ── pool-aware close ──────────────────────────────────────────────────
+    def close(self):
+        """Return this connection to the pool instead of closing it."""
+        try:
+            self._pool.putconn(self._conn)
+        except Exception:
+            pass  # pool may already be closed on shutdown
+
+
+# =============================================================================
+# CONNECTION MANAGEMENT
+# =============================================================================
+
+def get_connection() -> _PooledConnection:
+    """
+    Borrow a connection from the shared pool.
+
+    Usage is identical to before::
+
+        conn = get_connection()
+        cursor = conn.cursor()
+        ...
+        conn.close()   # returns connection to pool — does NOT destroy it
+    """
+    try:
+        pool = _get_pool()
+        conn = pool.getconn()
+        return _PooledConnection(conn, pool)
     except Exception as e:
+        db_config = _prepare_db_config()
         print(f"❌ Database connection failed: {e}")
         print(f"   Config: {db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
         print(f"   SSL Mode: {db_config.get('sslmode', 'default')}")
