@@ -12,6 +12,12 @@ import requests
 from pathlib import Path
 from dotenv import load_dotenv
 
+# Force UTF-8 output so emoji in print() don't crash on Windows CP1252 consoles
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
 # ─────────────────────────────────────────────────────────────
 # ALWAYS LOAD ROOT .env (single source of truth)
 # ─────────────────────────────────────────────────────────────
@@ -22,6 +28,8 @@ load_dotenv(ENV_PATH)
 
 # ensure all subprocesses inherit the same env
 ENV = os.environ.copy()
+ENV["PYTHONUTF8"] = "1"          # force UTF-8 so emoji in print() don't crash workers
+ENV["PYTHONIOENCODING"] = "utf-8"
 
 # ─────────────────────────────────────────────────────────────
 # move working directory to backend root
@@ -50,8 +58,17 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         sys.exit(0)
 
 # ─────────────────────────────────────────────────────────────
-# windows console fix
+# LOG DIRECTORY  (logs/ lives next to start_system.py)
 # ─────────────────────────────────────────────────────────────
+LOGS_DIR = ROOT_DIR / "logs"
+LOGS_DIR.mkdir(exist_ok=True)
+
+# Open a file handle for tee-style logging (optional, kept for debugging)
+def open_log(name: str):
+    log_path = LOGS_DIR / f"{name}.log"
+    return open(log_path, "w", encoding="utf-8", buffering=1)
+
+# Windows: each service gets its own visible console window
 kwargs = {}
 if sys.platform == "win32":
     kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
@@ -60,14 +77,15 @@ if sys.platform == "win32":
 # ─────────────────────────────────────────────────────────────
 # START MASTER
 # ─────────────────────────────────────────────────────────────
-print("\n1️⃣ Starting Master Controller...")
+print("\n1 Starting Master Controller...")
 
 master_script = ROOT_DIR / "master_controller" / "master_controller.py"
 
 if not master_script.exists():
-    print(f"❌ Missing: {master_script}")
+    print(f"Missing: {master_script}")
     sys.exit(1)
 
+master_log = open_log("master")
 master_process = subprocess.Popen(
     [sys.executable, str(master_script)],
     cwd=str(master_script.parent),
@@ -115,12 +133,12 @@ time.sleep(3)
 # ─────────────────────────────────────────────────────────────
 # START WORKERS
 # ─────────────────────────────────────────────────────────────
-print("\n2️⃣ Starting Workers...")
+print("\n2 Starting Workers...")
 
 workers = [
-    ("Coding Worker", "workers/coding_worker.py"),
+    ("Coding Worker",        "workers/coding_worker.py"),
     ("Documentation Worker", "workers/doc_worker.py"),
-    ("Analysis Worker", "workers/analysis_worker.py"),
+    ("Analysis Worker",      "workers/analysis_worker.py"),
 ]
 
 worker_processes = []
@@ -130,19 +148,20 @@ for name, rel in workers:
     script = ROOT_DIR / rel
 
     if not script.exists():
-        print(f"⚠️ Missing worker: {script}")
+        print(f"  Missing worker script: {script}")
         continue
 
     print(f"   Starting {name}...")
 
     p = subprocess.Popen(
         [sys.executable, str(script)],
-        cwd=str(ROOT_DIR),
+        cwd=str(ROOT_DIR / "workers"),   # CWD = workers/ so local imports resolve
         env=ENV,
         **kwargs,
     )
 
     worker_processes.append(p)
+    print(f"   {name} PID: {p.pid}")
     time.sleep(4)
 
 
@@ -172,11 +191,11 @@ try:
 
 except KeyboardInterrupt:
 
-    print("\n🛑 Stopping services...")
+    print("\nStopping services...")
 
     master_process.terminate()
 
     for p in worker_processes:
         p.terminate()
 
-    print("✅ Stopped")
+    print("Stopped")

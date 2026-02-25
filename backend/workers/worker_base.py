@@ -8,6 +8,10 @@ E.V.E. Worker Base - NEW VERSION with Hardware Monitoring & Auto-Registration
 from dotenv import load_dotenv, find_dotenv
 load_dotenv(find_dotenv())
 import os
+import sys
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 import time
 import requests
 import psutil

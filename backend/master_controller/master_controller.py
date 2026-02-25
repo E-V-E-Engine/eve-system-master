@@ -7,6 +7,12 @@ NEW FEATURES:
 """
 import sys, os
 
+# Force UTF-8 output so emoji in print() don't crash on Windows CP1252 consoles
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+if hasattr(sys.stderr, 'reconfigure'):
+    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
+
 # ── Path setup: make local modules and backend package importable ─────────────
 _HERE = os.path.dirname(os.path.abspath(__file__))          # .../master_controller/
 _BACKEND = os.path.abspath(os.path.join(_HERE, ".."))       # .../backend/

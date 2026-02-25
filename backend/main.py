@@ -81,9 +81,15 @@ def _start_eve_system():
         if sys.platform == "win32":
             kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
 
+        # Pass UTF-8 mode so emoji in print() don't crash workers on Windows
+        launch_env = os.environ.copy()
+        launch_env["PYTHONUTF8"] = "1"
+        launch_env["PYTHONIOENCODING"] = "utf-8"
+
         _eve_process = subprocess.Popen(
             [sys.executable, start_script],
             cwd=project_root,
+            env=launch_env,
             **kwargs,
         )
         print(f"✅ E.V.E. system launched  (PID {_eve_process.pid})")
