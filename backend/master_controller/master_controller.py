@@ -126,7 +126,7 @@ class IntelligentRouter:
             reasoning = result.get("reasoning") or "AI decision"
             
             # Validate and normalize worker types
-            valid_types = ["coding", "documentation", "analysis", "general"]
+            valid_types = ["coding", "documentation", "analysis", "general", "gemini"]
             
             # Handle common variations and typos
             type_aliases = {
@@ -138,7 +138,9 @@ class IntelligentRouter:
                 "writing": "documentation",
                 "analyze": "analysis",
                 "research": "analysis",
-                "data": "analysis"
+                "data": "analysis",
+                "ai": "gemini",
+                "google": "gemini"
             }
             
             worker_type = type_aliases.get(worker_type, worker_type)
@@ -185,6 +187,7 @@ DECISION OPTIONS:
    - "coding" → Anything involving programming/software (creating, debugging, optimizing, implementing ANY kind of code or program)
    - "documentation" → Anything involving writing/explaining (reports, guides, explanations, summaries, documentation)
    - "analysis" → Anything involving research/evaluation/comparison (analyzing data, researching topics, comparing options, finding insights)
+   - "gemini" → Tasks specifically requesting Google Gemini AI or general-purpose AI tasks
    - "general" → Other tasks that need processing but don't fit above
 
 YOUR TASK:
@@ -202,7 +205,7 @@ Think: "What is this person trying to achieve?" not "What words did they use?"
 Respond with JSON:
 {{
   "handler": "master|worker",
-  "worker_type": "coding|documentation|analysis|general",
+  "worker_type": "coding|documentation|analysis|gemini|general",
   "reasoning": "what the user actually wants to accomplish"
 }}"""
         

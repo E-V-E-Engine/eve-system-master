@@ -61,9 +61,13 @@ class DocumentationWorker(BaseWorker):
         if not self.api_provider:
             raise ValueError("No GROQ_API_KEY found! Documentation worker needs Groq API key.")
 
-        # Image generation config
-        self.image_model = "gptimage"
-        print(f"🎨 Image generation enabled (Pollinations: {self.image_model})")
+        # Image generation config (Flux model - higher quality)
+        self.image_model = "flux"
+        self.pollinations_api_key = os.getenv("POLLINATIONS_API_KEY")
+        if self.pollinations_api_key:
+            print(f"🎨 Image generation enabled (Pollinations: {self.image_model}) [Authenticated]")
+        else:
+            print(f"⚠️  POLLINATIONS_API_KEY not found! Image generation may fail.")
         print(f"📎 File processing enabled")
         print(f"📄 PDF/DOCX generation enabled")
     
@@ -165,14 +169,15 @@ class DocumentationWorker(BaseWorker):
             import base64
             from urllib.parse import quote
             
-            print(f"🌐 Using Pollinations API...")
+            print(f"🌐 Using Pollinations API with {self.image_model} model...")
             
-            # Pollinations API endpoint
+            # Pollinations authenticated API endpoint
             encoded_prompt = quote(clean_prompt)
-            pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+            pollinations_url = f"https://gen.pollinations.ai/image/{encoded_prompt}?model={self.image_model}"
+            headers = {"Authorization": f"Bearer {self.pollinations_api_key}"}
             
             # Get image
-            response = requests.get(pollinations_url, timeout=30)
+            response = requests.get(pollinations_url, headers=headers, timeout=60)
             
             if response.status_code == 200:
                 img_base64 = base64.b64encode(response.content).decode('utf-8')

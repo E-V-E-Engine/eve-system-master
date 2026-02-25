@@ -76,6 +76,11 @@ class CodingWorker(BaseWorker):
             self.nvidia_client = OpenAI(base_url=self.nvidia_base_url, api_key=self.nvidia_api_key)
             print(f"✅ NVIDIA fallback initialized (model: {self.nvidia_model})")
         self.image_model = "flux"
+        self.pollinations_api_key = os.getenv("POLLINATIONS_API_KEY")
+        if self.pollinations_api_key:
+            print(f"🎨 Image generation enabled (Pollinations: {self.image_model}) [Authenticated]")
+        else:
+            print(f"⚠️  POLLINATIONS_API_KEY not found! Image generation may fail.")
         print(f"📎 File processing enabled")
     
     def is_image_task(self, prompt: str) -> bool:
@@ -180,14 +185,15 @@ class CodingWorker(BaseWorker):
             import base64
             from urllib.parse import quote
             
-            print(f"🌐 Using Pollinations API...")
+            print(f"🌐 Using Pollinations API with flux model...")
             
-            # Pollinations API endpoint
+            # Pollinations authenticated API endpoint
             encoded_prompt = quote(clean_prompt)
-            pollinations_url = f"https://image.pollinations.ai/prompt/{encoded_prompt}"
+            pollinations_url = f"https://gen.pollinations.ai/image/{encoded_prompt}?model=flux"
+            headers = {"Authorization": f"Bearer {self.pollinations_api_key}"}
             
             # Get image
-            response = requests.get(pollinations_url, timeout=30)
+            response = requests.get(pollinations_url, headers=headers, timeout=60)
             
             if response.status_code == 200:
                 img_base64 = base64.b64encode(response.content).decode('utf-8')

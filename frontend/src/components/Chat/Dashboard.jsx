@@ -327,11 +327,13 @@ function MessageBubble({ message, conversationId, userAvatarUrl }) {
   const content = message.content ?? "";
   const [feedbackOpen, setFeedbackOpen] = useState(false);
 
+  // Match https image URLs or data:image base64 URIs from markdown ![...](...)
   const urlMatch =
+    content.match(/!\[.*?\]\((data:image\/[^)]+)\)/) ||
     content.match(/(https?:\/\/[^\s]+\.(png|jpg|jpeg|gif|webp)[^\s]*)/i) ||
     (content.includes("pollinations.ai") &&
       content.match(/(https?:\/\/[^\s]+)/));
-  const imageUrl = urlMatch ? urlMatch[1] : null;
+  const imageUrl = urlMatch ? (urlMatch[1] ?? urlMatch[0]) : null;
 
   return (
     <>
