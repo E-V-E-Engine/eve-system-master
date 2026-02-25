@@ -1,22 +1,26 @@
 """
-E.V.E. MASTER CONTROLLER v9.0 - "THE VALIDATOR"
-NEW FEATURES:
+E.V.E. MASTER CONTROLLER v9.5 - "THE ULTIMATE"
 - Task Planning: Breaks complex tasks into steps
 - Answer Validation: Checks quality before returning
 - Multi-step Execution: Sequential task handling
+- Response Cache: Deduplicates identical queries
+- ML Performance Tracking: Predictive worker scoring
+- Health Monitoring: Real-time worker health
+- Task Queue: Async overflow with priority handling
+
+FIXES applied in this version:
+- ResponseCache now wired into /process_message (check before, set after)
+- PerformanceTracker (ML, disk-persistent) replaces PerformanceAnalytics (in-memory)
+- SmartTaskQueue integrated for async worker-busy overflow
+- /diagnostics 'avg_quality' key consistent with AnswerValidator.get_validation_stats()
+- document_parser import path made safe with try/except
 """
 import sys, os
 
-# Force UTF-8 output so emoji in print() don't crash on Windows CP1252 consoles
-if hasattr(sys.stdout, 'reconfigure'):
-    sys.stdout.reconfigure(encoding='utf-8', errors='replace')
-if hasattr(sys.stderr, 'reconfigure'):
-    sys.stderr.reconfigure(encoding='utf-8', errors='replace')
-
 # ── Path setup: make local modules and backend package importable ─────────────
-_HERE = os.path.dirname(os.path.abspath(__file__))          # .../master_controller/
-_BACKEND = os.path.abspath(os.path.join(_HERE, ".."))       # .../backend/
-_PROJECT = os.path.abspath(os.path.join(_HERE, "..", "..")) # .../E.V.E/
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_BACKEND = os.path.abspath(os.path.join(_HERE, ".."))
+_PROJECT = os.path.abspath(os.path.join(_HERE, "..", ".."))
 
 for _p in [_HERE, _BACKEND, _PROJECT]:
     if _p not in sys.path:
@@ -29,93 +33,107 @@ from datetime import datetime
 from typing import Dict, Optional, List
 import uvicorn
 import asyncio
-import sys
 import time
 import requests
 import base64
 import json
 from contextlib import asynccontextmanager
 from groq import Groq
-import os
 
-# Fix Windows event loop
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
 
-# Import modules
+# Core database & config
 from core.database import (
     init_database, register_agent, update_agent_heartbeat,
     get_available_agents, create_task, store_execution_result,
     log_system_event, get_system_stats, store_message,
-    create_or_get_conversation, get_last_n_messages, assign_task_to_agent
+    create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
+    get_conversation_summaries
 )
 from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY
 
-# NEW IMPORTS
+# Master subsystems
 from task_planner import TaskPlanner
 from answer_validator import AnswerValidator
-from context_manager import ContextManager
-
-# ENHANCED SYSTEMS (v9.5)
+from context_manager import ContextManager, ConversationMemory
 from worker_health_monitor import WorkerHealthMonitor
 from response_cache import ResponseCache
-from performance_analytics import PerformanceAnalytics
+from performance_tracker import PerformanceTracker          # ML-enhanced, disk-persistent
+from task_queue import SmartTaskQueue, AgentQueueManager, Priority  # queue system
 
-from workers.document_parser import parse_document
+# ai_router integration — inject shared AgentQueueManager so ai_router's
+# queue_task calls also land in the per-capability FIFO queues.
+try:
+    import ai_router as _ai_router
+    _AI_ROUTER_AVAILABLE = True
+except ImportError:
+    _AI_ROUTER_AVAILABLE = False
+    print("⚠️  ai_router not found — queue bridging disabled")
+
+# Document parsing — optional (graceful fallback if workers pkg not on path)
+try:
+    from workers.document_parser import parse_document
+    _PARSE_AVAILABLE = True
+except ImportError:
+    try:
+        from document_parser import parse_document
+        _PARSE_AVAILABLE = True
+    except ImportError:
+        _PARSE_AVAILABLE = False
+        print("⚠️  document_parser not found — file parsing disabled")
 
 
 # =============================================================================
-# INTELLIGENT CORE - Now with Planning & Validation
+# INTELLIGENT ROUTER
 # =============================================================================
 
 class IntelligentRouter:
     """
-    The ONE brain that makes ALL decisions.
-    NOW with task planning and answer validation!
+    Central decision-making brain.
+    Owns: planner, validator, context manager, health monitor,
+          cache, ML performance tracker, task queue.
     """
-    
+
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
-        self.worker_stats = {}  # Simple success tracking
-        
-        # NEW: Add planner, validator, and context manager
-        self.planner = TaskPlanner(groq_api_key)
-        self.validator = AnswerValidator(groq_api_key)
+        self.worker_stats: Dict = {}  # lightweight success counters
+
+        # Subsystems
+        self.planner        = TaskPlanner(groq_api_key)
+        self.validator      = AnswerValidator(groq_api_key)
         self.context_manager = ContextManager(groq_api_key)
-        
-        # ENHANCED SYSTEMS (v9.5)
         self.health_monitor = WorkerHealthMonitor()
-        self.cache = ResponseCache(ttl_seconds=3600, max_entries=1000)
-        self.analytics = PerformanceAnalytics()
-        
-        # Start health monitoring
+        self.cache          = ResponseCache(ttl_seconds=3600, max_entries=1000)
+        self.tracker        = PerformanceTracker()           # ML tracker (replaces analytics)
+        self.task_queue     = AgentQueueManager(max_queue_size=500, enable_work_stealing=True)  # per-capability FIFO
+
+        self.memory      = ConversationMemory(groq_api_key)
         self.health_monitor.start_monitoring()
-        
-        print("🧠 Router initialized with:")
-        print("   ✅ Task Planner")
-        print("   ✅ Answer Validator")
-        print("   ✅ Context Manager")
-        print("   💓 Health Monitor")
-        print("   💾 Response Cache (1hr TTL, 1000 max)")
-        print("   📊 Performance Analytics")
-    
-    def decide_and_route(self, message: str, files: List[Dict] = None, 
-                        conversation_history: List[Dict] = None) -> dict:
-        """
-        Single intelligent decision: 
-        - Should master answer directly?
-        - Or route to which worker type?
-        
-        ENHANCED: Now understands varied question formats and user intent
-        """
-        
+
+        print("🧠 IntelligentRouter initialized:")
+        print("   ✅ TaskPlanner")
+        print("   ✅ AnswerValidator")
+        print("   ✅ ContextManager")
+        print("   📝 ConversationMemory (rolling summary per conversation)")
+        print("   💓 WorkerHealthMonitor")
+        print("   💾 ResponseCache (1 hr TTL, 1000 entries)")
+        print("   📊 PerformanceTracker (ML, disk-persistent)")
+        print("   📥 AgentQueueManager (per-capability FIFO, work-stealing)")
+
+    # -------------------------------------------------------------------------
+    # ROUTING DECISION
+    # -------------------------------------------------------------------------
+
+    def decide_and_route(self, message: str, files: List[Dict] = None,
+                         conversation_history: List[Dict] = None) -> dict:
+        """Decide: master answers directly, or route to which worker type?"""
         if not self.client:
-            print("   ⚠️  No AI client available - using fallback routing")
-            return {"handler": "worker", "worker_type": "general", "reasoning": "No AI"}
-        
-        print(f"\n🤔 Analyzing request: '{message[:100]}...'")
+            return {"handler": "worker", "worker_type": "general", "reasoning": "No AI client"}
+
+        print(f"\n🤔 Routing: '{message[:100]}...'")
         prompt = self._build_decision_prompt(message, files, conversation_history)
-        
+
         try:
             response = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
@@ -124,175 +142,137 @@ class IntelligentRouter:
                 temperature=0.2,
                 response_format={"type": "json_object"}
             )
-            
             result = json.loads(response.choices[0].message.content)
-            
-            handler = (result.get("handler") or "worker").lower().strip()
+
+            handler     = (result.get("handler") or "worker").lower().strip()
             worker_type = (result.get("worker_type") or "general").lower().strip()
-            reasoning = result.get("reasoning") or "AI decision"
-            
-            # Validate and normalize worker types
-            valid_types = ["coding", "documentation", "analysis", "general", "gemini"]
-            
-            # Handle common variations and typos
+            reasoning   = result.get("reasoning") or "AI decision"
+
             type_aliases = {
-                "code": "coding",
-                "programming": "coding",
-                "development": "coding",
-                "doc": "documentation",
-                "docs": "documentation",
-                "writing": "documentation",
-                "analyze": "analysis",
-                "research": "analysis",
-                "data": "analysis",
-                "ai": "gemini",
-                "google": "gemini"
+                "code": "coding", "programming": "coding", "development": "coding",
+                "doc": "documentation", "docs": "documentation", "writing": "documentation",
+                "analyze": "analysis", "research": "analysis", "data": "analysis"
             }
-            
             worker_type = type_aliases.get(worker_type, worker_type)
-            
+
+            valid_types = {"coding", "documentation", "analysis", "general"}
             if worker_type not in valid_types:
-                print(f"   ⚠️ Invalid worker type '{worker_type}', using 'general'")
                 worker_type = "general"
-            
-            print(f"🧠 AI Decision: {handler.upper()}")
-            print(f"   Type: {worker_type}")
+
+            print(f"🧠 Decision: {handler.upper()} / {worker_type}")
             print(f"   Reason: {reasoning}")
-            
-            return {
-                "handler": handler,
-                "worker_type": worker_type,
-                "reasoning": reasoning
-            }
-            
+            return {"handler": handler, "worker_type": worker_type, "reasoning": reasoning}
+
         except Exception as e:
-            print(f"⚠️ AI decision failed: {e}")
-            return {"handler": "worker", "worker_type": "general", "reasoning": f"Error"}
-    
-    def _build_decision_prompt(self, message: str, files: List[Dict], history: List[Dict]) -> str:
-        """Build intelligent prompt with context - ENHANCED for varied question formats"""
-        
-        file_info = ""
-        if files:
-            file_types = [f.get('filename', '').split('.')[-1] for f in files]
-            file_info = f"\nFiles: {len(files)} ({', '.join(file_types)})"
-        
-        context_info = ""
-        if history and len(history) > 0:
-            context_info = f"\nConversation: {len(history)} messages"
-        
-        prompt = f"""You are an intelligent task router. Analyze the user's request and understand what they're REALLY asking for, regardless of exact words used.
+            print(f"⚠️  AI decision failed: {e}")
+            return {"handler": "worker", "worker_type": "general", "reasoning": "Fallback"}
+
+    def _build_decision_prompt(self, message: str, files, history) -> str:
+        file_info    = f"\nFiles: {len(files)} ({', '.join(f.get('filename','').split('.')[-1] for f in files)})" if files else ""
+        context_info = f"\nConversation: {len(history)} messages" if history else ""
+
+        return f"""You are an intelligent task router. Understand what the user REALLY wants.
 
 USER REQUEST: "{message}"{file_info}{context_info}
 
-DECISION OPTIONS:
+OPTIONS:
+1. MASTER: Simple greetings, casual chat, basic facts answerable without specialized tools.
+2. WORKER: Specialized work —
+   - "coding"        → any programming/software task
+   - "documentation" → writing/explaining/reporting
+   - "analysis"      → research/evaluation/comparison
+   - "general"       → other processing tasks
 
-1. MASTER handles: Simple greetings, casual chat, basic facts you can answer directly without specialized processing.
-
-2. WORKER handles: Tasks requiring specialized capabilities:
-   - "coding" → Anything involving programming/software (creating, debugging, optimizing, implementing ANY kind of code or program)
-   - "documentation" → Anything involving writing/explaining (reports, guides, explanations, summaries, documentation)
-   - "analysis" → Anything involving research/evaluation/comparison (analyzing data, researching topics, comparing options, finding insights)
-   - "gemini" → Tasks specifically requesting Google Gemini AI or general-purpose AI tasks
-   - "general" → Other tasks that need processing but don't fit above
-
-YOUR TASK:
-Understand the USER'S INTENT from their natural language. Don't look for specific keywords - understand what they're trying to accomplish.
-
-Examples of INTENT recognition:
-- If they want you to create/build/make/write/develop ANY form of program/software/code/script → coding
-- If they want you to fix/debug/solve problems in code → coding
-- If they want you to write/create/compose ANY document/explanation/guide → documentation
-- If they want you to examine/study/investigate/compare/evaluate anything → analysis
-- If they're just chatting or asking simple factual questions → master
-
-Think: "What is this person trying to achieve?" not "What words did they use?"
+Focus on USER INTENT, not keywords.
 
 Respond with JSON:
-{{
-  "handler": "master|worker",
-  "worker_type": "coding|documentation|analysis|gemini|general",
-  "reasoning": "what the user actually wants to accomplish"
-}}"""
-        
-        return prompt
-    
+{{"handler": "master|worker", "worker_type": "coding|documentation|analysis|general", "reasoning": "..."}}"""
+
+    # -------------------------------------------------------------------------
+    # WORKER SELECTION
+    # -------------------------------------------------------------------------
+
     def select_best_worker(self, worker_type: str, available: List[Dict]) -> Optional[Dict]:
-        """Select best worker based on performance tracking"""
-        
+        """Select best worker using ML tracker scores + health status."""
         if not available:
-            print(f"   ❌ No workers available for type: {worker_type}")
             return None
-        
-        print(f"   🔍 Selecting from {len(available)} available {worker_type} worker(s):")
-        
+
+        print(f"   🔍 Selecting from {len(available)} {worker_type} worker(s):")
         scored = []
+
         for worker in available:
-            name = worker['agent_name']
-            
-            # Check health status first
+            name   = worker['agent_name']
             health = self.health_monitor.check_worker_health(name)
-            if health in ["dead", "unhealthy"]:
-                print(f"      ⚠️ Skipping {name} - health: {health}")
+
+            if health in ("dead", "unhealthy"):
+                print(f"      ⚠️  Skipping {name} (health={health})")
                 continue
-            
-            # Get stats from both old tracking and new analytics
-            stats = self.worker_stats.get(name, {'success': 0, 'total': 0})
-            worker_metrics = self.analytics.worker_metrics.get(name)
-            
-            if stats['total'] > 0:
-                success_rate = stats['success'] / stats['total']
-            else:
-                success_rate = 0.9  # Assume good performance for new workers
-            
-            # Enhanced scoring with health bonus
-            score = success_rate + (min(stats['total'], 10) * 0.01)
-            if health == "healthy":
-                score *= 1.1  # 10% bonus for healthy workers
-            elif health == "degraded":
-                score *= 0.9  # 10% penalty for degraded
-            
-            scored.append((worker, score, success_rate))
-            print(f"      • {name}: {success_rate:.1%} success ({stats['total']} tasks) - Score: {score:.3f} [{health}]")
-        
+
+            # ML score from PerformanceTracker (0-100)
+            ml_score = self.tracker.get_worker_score(name, worker_type)
+
+            # Health modifier
+            modifier = 1.1 if health == "healthy" else 0.9  # degraded penalty
+            final_score = ml_score * modifier
+
+            scored.append((worker, final_score))
+            print(f"      • {name}: ML={ml_score:.1f} → final={final_score:.1f} [{health}]")
+
         if not scored:
-            print(f"   ⚠️ All workers unhealthy - using fallback")
-            return None  # Return None to trigger master fallback
-        
+            print("   ⚠️  All workers unhealthy")
+            return None
+
         best = max(scored, key=lambda x: x[1])
-        print(f"   ✅ Selected: {best[0]['agent_name']} (Best score: {best[1]:.3f})")
+        print(f"   ✅ Selected: {best[0]['agent_name']} (score={best[1]:.1f})")
         return best[0]
-    
-    def log_result(self, worker_name: str, success: bool, duration: float = 0, quality_score: Optional[float] = None):
-        """Track worker performance"""
+
+    # -------------------------------------------------------------------------
+    # RESULT LOGGING
+    # -------------------------------------------------------------------------
+
+    def log_result(self, worker_name: str, task_type: str, success: bool,
+                   duration: float = 0.0, quality_score: Optional[float] = None):
+        """Record task outcome in both lightweight dict and ML tracker."""
+        # Lightweight counters
         if worker_name not in self.worker_stats:
             self.worker_stats[worker_name] = {'success': 0, 'total': 0}
-        
         self.worker_stats[worker_name]['total'] += 1
         if success:
             self.worker_stats[worker_name]['success'] += 1
         else:
-            # Record failure in health monitor
             self.health_monitor.record_failure(worker_name)
-        
-        # Record in analytics
-        self.analytics.record_worker_task(worker_name, success, duration, quality_score)
-    
-    def answer_directly(self, message: str, conversation_history: List[Dict] = None) -> str:
-        """Master answers simple questions directly"""
-        
+
+        # ML tracker
+        self.tracker.log_task_result(
+            worker_name, task_type, success, duration, quality_score=quality_score
+        )
+
+    # -------------------------------------------------------------------------
+    # DIRECT ANSWER (master brain)
+    # -------------------------------------------------------------------------
+
+    def answer_directly(self, message: str, conversation_history: List[Dict] = None,
+                         summary_context: str = "") -> str:
+        """Answer simple questions directly without workers.
+        summary_context is prepended as system-level background so the master
+        knows about older conversation clusters even beyond the raw history window.
+        """
         if not self.client:
             return "I'm offline. Please try again later."
-        
+
         messages = []
-        
+
+        # Inject the summary as a system message so the master sees full history
+        if summary_context and summary_context.strip():
+            messages.append({"role": "system",
+                             "content": f"Background context from earlier in this conversation:\n{summary_context.strip()}"})
+
         if conversation_history:
             for msg in conversation_history[-5:]:
                 role = "user" if msg['role'] == 'user' else "assistant"
                 messages.append({"role": role, "content": msg['content']})
-        
         messages.append({"role": "user", "content": message})
-        
+
         try:
             response = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
@@ -304,113 +284,109 @@ Respond with JSON:
         except Exception as e:
             return f"I encountered an error: {str(e)[:100]}"
 
+
 # =============================================================================
 # FILE PROCESSOR
 # =============================================================================
 
 class FileProcessor:
-    """Handles file uploads and parsing"""
-    
+    """Handles file uploads and text extraction."""
+
     @staticmethod
-    async def process_uploads(files: List[UploadFile]) -> tuple[List[Dict], str]:
-        """Process uploaded files"""
+    async def process_uploads(files: List[UploadFile]) -> tuple:
+        """Process uploaded files → (file_data list, parsed_text string)."""
         if not files:
             return [], ""
-        
-        file_data = []
-        parsed_texts = []
-        
+
+        file_data, parsed_texts = [], []
         print(f"🔎 Processing {len(files)} file(s)...")
-        
+
         for file in files:
             content = await file.read()
-            base64_content = base64.b64encode(content).decode('utf-8')
-            
+            b64 = base64.b64encode(content).decode('utf-8')
             file_data.append({
                 "filename": file.filename,
-                "content": base64_content,
+                "content": b64,
                 "mime_type": file.content_type,
                 "size": len(content)
             })
-            
-            try:
-                parsed = parse_document(file.filename, base64_content)
-                if parsed and len(parsed.strip()) > 0:
-                    parsed_texts.append(f"=== {file.filename} ===\n{parsed}")
-                    print(f"   ✅ {file.filename} parsed ({len(content)} bytes)")
-                else:
-                    print(f"   🔎 {file.filename} ({len(content)} bytes)")
-            except Exception as e:
-                print(f"   ⚠️ {file.filename}: {e}")
-        
-        context = "\n\n".join(parsed_texts) if parsed_texts else ""
-        return file_data, context
+
+            if _PARSE_AVAILABLE:
+                try:
+                    parsed = parse_document(file.filename, b64)
+                    if parsed and parsed.strip():
+                        parsed_texts.append(f"=== {file.filename} ===\n{parsed}")
+                        print(f"   ✅ {file.filename} parsed ({len(content)} bytes)")
+                    else:
+                        print(f"   🔎 {file.filename} ({len(content)} bytes) — no text extracted")
+                except Exception as e:
+                    print(f"   ⚠️  {file.filename}: {e}")
+            else:
+                print(f"   📎 {file.filename} ({len(content)} bytes) — parsing unavailable")
+
+        return file_data, "\n\n".join(parsed_texts)
+
 
 # =============================================================================
 # WORKER EXECUTOR
 # =============================================================================
 
 class WorkerExecutor:
-    """Executes tasks on workers with clean error handling"""
-    
+    """Calls worker HTTP endpoints and handles timeouts/errors."""
+
     @staticmethod
-    def execute(worker: Dict, message: str, files: List[Dict] = None, 
-                context: str = "", timeout: int = 120) -> tuple[str, bool, float, Dict]:
-        """Execute task on worker - returns (output, success, duration, extra_data)"""
-        
-        url = f"http://{worker['host']}:{worker['port']}/execute"
-        
-        prompt = f"{context}\n\n{message}" if context else message
-        
+    def execute(worker: Dict, message: str, files: List[Dict] = None,
+                context: str = "", timeout: int = 120) -> tuple:
+        """
+        Call worker /execute endpoint.
+        Returns: (output_text, success, duration_secs, extra_data_dict)
+        """
+        url     = f"http://{worker['host']}:{worker['port']}/execute"
+        prompt  = f"{context}\n\n{message}" if context else message
         payload = {"prompt": prompt}
         if files:
             payload["files"] = files
-        
-        print(f"   🔄 Calling {worker['agent_name']}...")
+
+        print(f"   🔄 Calling {worker['agent_name']} @ {url}...")
         start = time.time()
-        
+
         try:
-            response = requests.post(url, json=payload, timeout=timeout)
+            resp     = requests.post(url, json=payload, timeout=timeout)
             duration = time.time() - start
-            
-            if response.status_code == 200:
-                result = response.json()
-                output = result.get("result", "")
-                success = result.get("success", True)
-                
-                # Extract file data if present
+
+            if resp.status_code == 200:
+                result     = resp.json()
+                output     = result.get("result", "")
+                success    = result.get("success", True)
                 extra_data = {}
+
                 if "file" in result:
                     extra_data["file"] = result["file"]
-                    print(f"   📎 File data detected: {result['file'].get('filename', 'unknown')}")
-                
+                    print(f"   📎 File returned: {result['file'].get('filename', 'unknown')}")
+
                 if not success or "error" in output.lower()[:100]:
                     return output, False, duration, extra_data
-                
+
                 print(f"   ✅ Success in {duration:.1f}s")
-                if extra_data:
-                    print(f"   📎 Returning with file data: {list(extra_data.keys())}")
                 return output, True, duration, extra_data
             else:
-                return f"Worker error: HTTP {response.status_code}", False, duration, {}
-                
+                return f"Worker error: HTTP {resp.status_code}", False, time.time() - start, {}
+
         except requests.Timeout:
-            duration = time.time() - start
-            return f"Worker timeout after {timeout}s", False, duration, {}
+            return f"Worker timeout after {timeout}s", False, time.time() - start, {}
         except Exception as e:
-            duration = time.time() - start
-            return f"Worker error: {str(e)[:100]}", False, duration, {}
+            return f"Worker error: {str(e)[:100]}", False, time.time() - start, {}
+
 
 # =============================================================================
 # GLOBAL STATE
 # =============================================================================
 
-router = None
-file_processor = FileProcessor()
+router:         Optional[IntelligentRouter] = None
+file_processor  = FileProcessor()
 worker_executor = WorkerExecutor()
+_file_storage:  Dict = {}       # in-memory file store for /download
 
-# File storage for generated documents
-generated_files = {}  # {file_id: {"data": bytes, "filename": str, "mime_type": str}}
 
 # =============================================================================
 # LIFESPAN
@@ -419,58 +395,52 @@ generated_files = {}  # {file_id: {"data": bytes, "filename": str, "mime_type": 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global router
-    
-    print("\n" + "="*60)
-    print("🚀 E.V.E. MASTER v9.0 - THE VALIDATOR")
-    print("="*60)
+
+    print("\n" + "=" * 60)
+    print("🚀 E.V.E. MASTER CONTROLLER v9.5 — THE ULTIMATE")
+    print("=" * 60)
     print(f"Master ID: {MASTER_ID}")
-    
-    # Test database connection first
+
     try:
-        print("\n🔍 Testing database connection...")
+        print("\n🔍 Initializing database...")
         init_database()
-        print("✅ Database initialized and connected")
+        print("✅ Database ready")
     except Exception as e:
-        print(f"\n❌ DATABASE CONNECTION FAILED!")
-        print(f"   Error: {str(e)}")
-        print(f"\n🔧 Troubleshooting:")
-        print(f"   1. Check if PostgreSQL is accessible")
-        print(f"   2. Verify credentials in master_controller/.env")
-        print(f"   3. Ensure ca.pem certificate exists")
-        print(f"   4. Check network connectivity to database")
+        print(f"\n❌ DATABASE FAILED: {e}")
+        print("   Check PostgreSQL, credentials, ca.pem, and network connectivity")
         raise
-    
+
     router = IntelligentRouter(GROQ_API_KEY)
-    print(f"🧠 AI Router: {'Active' if router.client else 'Disabled'}")
-    
-    print(f"\n✨ NEW IN v9.0:")
-    print(f"   📋 Task Planning (multi-step execution)")
-    print(f"   ✅ Answer Validation (quality checking)")
-    print(f"   🧠 Intelligent Context Management (AI-selected history)")
-    print(f"   🎯 AI-driven routing (no keyword restrictions)")
-    
-    print(f"\n✅ Master Ready")
-    print(f"   🌐 Server: http://{MASTER_HOST}:{MASTER_PORT}")
-    print("="*60 + "\n")
-    
+    print(f"🧠 AI: {'Active' if router.client else 'Disabled (no GROQ_API_KEY)'}")
+
+    # ── Bridge ai_router → AgentQueueManager ────────────────────────────────
+    # Any queue_task() call inside ai_router will now also enqueue into the
+    # per-capability FIFO queues, keeping both systems in sync.
+    if _AI_ROUTER_AVAILABLE:
+        _ai_router.set_agent_queue_manager(router.task_queue)
+        print("   🔗 ai_router bridged to AgentQueueManager")
+    # ────────────────────────────────────────────────────────────────────────
+    print(f"\n✅ Master ready at http://{MASTER_HOST}:{MASTER_PORT}")
+    print("=" * 60 + "\n")
+
     yield
-    
+
     print("\n🛑 Shutting down...")
-    
+    if router and router.tracker:
+        router.tracker.save_metrics()
+        print("   💾 Performance metrics saved to disk")
     if router and router.validator:
         stats = router.validator.get_validation_stats()
         if stats.get('total_validations', 0) > 0:
-            print("\n📊 Validation Statistics:")
-            for key, value in stats.items():
-                print(f"   {key}: {value}")
-    
+            print(f"   📊 Validation stats: {stats}")
     print("✅ Shutdown complete")
+
 
 # =============================================================================
 # APP
 # =============================================================================
 
-app = FastAPI(title="E.V.E. Master v9.0", version="9.0", lifespan=lifespan)
+app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -480,8 +450,9 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+
 # =============================================================================
-# MAIN ENDPOINT - Multi-Step Planning & Validation
+# /process_message  — MAIN ENDPOINT
 # =============================================================================
 
 @app.post("/process_message")
@@ -492,74 +463,153 @@ async def process_message(
     files: Optional[List[UploadFile]] = File(None)
 ):
     """
-    Intelligent message processing v9.0
-    - Task planning for complex requests
-    - Multi-step execution
-    - Answer validation before returning
+    Full pipeline:
+      cache check → plan → context → execute → validate → cache store → return
     """
-    
     start_time = time.time()
-    
-    print("\n" + "="*60)
+    print("\n" + "=" * 60)
     print(f"📨 MESSAGE: {message[:80]}...")
-    print("="*60)
-    
-    # Setup conversation
+    print("=" * 60)
+
+    # Conversation setup
     if not conversation_id:
         conversation_id = f"{user_id}_{int(time.time())}"
-    
     create_or_get_conversation(conversation_id, user_id=1)
-    store_message(conversation_id, 'user', message)
-    
-    # Process files
-    file_data, file_context = await file_processor.process_uploads(files)
-    
-    # Get conversation history
+    user_msg_id = store_message(conversation_id, 'user', message)
+
+    # Process file uploads
+    file_data, file_context = await file_processor.process_uploads(files or [])
+
+    # ── CACHE CHECK ──────────────────────────────────────────────────────────
+    # Only check cache for text-only requests (files bypass cache)
+    if not file_data and router:
+        cached_response = router.cache.get(message)
+        if cached_response:
+            print("💾 Cache HIT — returning cached response")
+            store_message(conversation_id, 'assistant', cached_response)
+            return {"response": cached_response, "conversation_id": conversation_id,
+                    "cache_hit": True}
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # Conversation history
     history = get_last_n_messages(conversation_id, n=10)
-    
-    # STEP 1: PLAN THE TASK
-    print("\n📋 STEP 1: Task Planning")
+
+    # ── CONTEXT MEMORY ───────────────────────────────────────────────────────
+    # 1. Fetch all stored thread-summaries for this conversation.
+    # 2. Route the current message to an existing thread or identify it as new.
+    # 3. If matched, inject that thread's summary so the AI has prior context.
+    stored_threads   = get_conversation_summaries(conversation_id)
+    matched_thread_id, matched_topic = router.memory.check_and_match_thread(
+        message, stored_threads
+    )
+
+    summary_context = ""
+    if matched_thread_id:
+        # Find the matched thread row and format it for injection
+        thread_row = next(
+            (t for t in stored_threads if t.get('thread_id') == matched_thread_id),
+            None
+        )
+        if thread_row:
+            summary_context = router.memory.format_thread_for_context(thread_row)
+            print(f"   📚 Injecting thread [{matched_topic}] context ({len(summary_context)} chars)")
+    else:
+        print(f"   🆕 New thread topic: [{matched_topic}] — no prior context injected")
+
+    # Build effective file context: matched-thread summary (if any) + raw file text
+    effective_file_context = (summary_context + "\n\n" + file_context).strip() if summary_context else file_context
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── TASK PLANNING ────────────────────────────────────────────────────────
+    print("\n📋 Task Planning")
     task_plan = router.planner.plan_task(message, file_data)
-    
-    # STEP 2: Execute based on plan
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── EXECUTION ────────────────────────────────────────────────────────────
     response_text = None
-    extra_data = {}
-    
+    extra_data    = {}
+
     if task_plan["is_multi_step"]:
-        print(f"\n🎯 Multi-step execution: {len(task_plan['steps'])} steps")
+        print(f"\n🎯 Multi-step: {len(task_plan['steps'])} steps")
         response_text, extra_data = await execute_multi_step(
-            task_plan, message, file_data, file_context, history, conversation_id, user_id
+            task_plan, message, file_data, effective_file_context,
+            history, conversation_id, user_id, summary_context
         )
     else:
         step_type = task_plan['steps'][0]
-        
-        # MASTER HANDLES SIMPLE QUERIES DIRECTLY (no worker needed)
-        if step_type == "general" and len(message.strip()) < 50:
-            print(f"\n🧠 Simple query - Master handling directly")
-            response_text = router.answer_directly(message, history)
-            print(f"   ✅ Answered in 0.5s")
-        else:
-            print(f"\n🎯 Single-step execution: {step_type}")
-            response_text, extra_data = await execute_single_step(
-                step_type, message, file_data, file_context, history, conversation_id, user_id
-            )
-    
-    # Store final response
-    store_message(conversation_id, 'assistant', response_text)
-    
-    total_time = time.time() - start_time
-    print(f"\n✅ Complete in {total_time:.2f}s")
-    print("="*60 + "\n")
-    
-    # Build response with file data if present
-    response_payload = {"response": response_text, "conversation_id": conversation_id}
-    if extra_data and "file" in extra_data:
-        response_payload["file"] = extra_data["file"]
-        print(f"   📎 Including file in response: {extra_data['file'].get('filename', 'unknown')}")
-    
-    print(f"\n📤 Final response keys: {list(response_payload.keys())}")
-    return response_payload
 
+        if step_type == "general" and len(message.strip()) < 50 and not file_data:
+            print("\n🧠 Simple query — master answering directly")
+            response_text = router.answer_directly(message, history, summary_context)
+        else:
+            print(f"\n🎯 Single-step: {step_type}")
+            response_text, extra_data = await execute_single_step(
+                step_type, message, file_data, effective_file_context,
+                history, conversation_id, user_id, summary_context
+            )
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── CACHE STORE ──────────────────────────────────────────────────────────
+    # Cache successful text responses only (not file results, not retries)
+    if not file_data and response_text and not extra_data.get("file") and router:
+        router.cache.set(message, response_text)
+    # ─────────────────────────────────────────────────────────────────────────
+
+    assistant_msg_id = store_message(conversation_id, 'assistant', response_text)
+
+    # ── UPDATE MEMORY ────────────────────────────────────────────────────────
+    # After every response, upsert the correct thread-summary row.
+    # - Matched thread  → update that thread's summary + message_end_id
+    # - New topic       → create a fresh thread row
+    print("\n📝 Updating conversation memory...")
+    uid_int = int(user_id) if str(user_id).isdigit() else 1
+
+    if matched_thread_id:
+        # Retrieve previous summary text for this thread (to pass as context)
+        prev_thread_row = next(
+            (t for t in stored_threads if t.get('thread_id') == matched_thread_id),
+            None
+        )
+        prev_summary = (
+            router.memory._thread_summary_text(prev_thread_row)
+            if prev_thread_row else ''
+        )
+        router.memory.update_thread(
+            conversation_id  = conversation_id,
+            user_id          = uid_int,
+            thread_id        = matched_thread_id,
+            topic_label      = matched_topic,
+            user_message     = message,
+            ai_response      = response_text,
+            message_end_id   = assistant_msg_id,
+            previous_summary = prev_summary
+        )
+    else:
+        router.memory.create_thread(
+            conversation_id  = conversation_id,
+            user_id          = uid_int,
+            topic_label      = matched_topic,
+            user_message     = message,
+            ai_response      = response_text,
+            message_start_id = user_msg_id,
+            message_end_id   = assistant_msg_id
+        )
+    # ─────────────────────────────────────────────────────────────────────────
+
+    total_time = time.time() - start_time
+    print(f"\n✅ Done in {total_time:.2f}s")
+    print("=" * 60 + "\n")
+
+    payload = {"response": response_text, "conversation_id": conversation_id}
+    if extra_data and "file" in extra_data:
+        payload["file"] = extra_data["file"]
+
+    return payload
+
+
+# =============================================================================
+# SINGLE-STEP EXECUTOR
+# =============================================================================
 
 async def execute_single_step(
     step_type: str,
@@ -568,144 +618,123 @@ async def execute_single_step(
     file_context: str,
     history: List[Dict],
     conversation_id: str,
-    user_id: str
-) -> tuple[str, Dict]:
-    """Execute a single task step with validation - ENHANCED with intelligent context
+    user_id: str,
+    summary_context: str = ""
+) -> tuple:
+    """
+    Full 4-stage pipeline for one task step:
+      1. Context analysis  (AI sees summary + recent messages)
+      2. Worker selection  (with SmartTaskQueue overflow)
+      3. Execution         (worker gets smart_context which embeds summary)
+      4. Validation + retry
     Returns: (response_text, extra_data)
     """
-    
     start_time = time.time()
     print(f"\n{'─'*60}")
-    print(f"🎯 Executing Task: {step_type.upper()}")
-    print(f"   Message: {message[:80]}...")
+    print(f"🎯 Step: {step_type.upper()} | {message[:60]}...")
     print(f"{'─'*60}")
-    
+
     task_id = create_task(user_id=1, task_desc=message, task_type=step_type, priority=1)
-    
-    # INTELLIGENT CONTEXT ANALYSIS
-    print(f"\n📍 STEP 1: Context Analysis")
-    smart_context, context_analysis = router.context_manager.get_smart_context(
-        message, history, file_context
+
+    # Stage 1: Context
+    print("\n📍 Stage 1: Context Analysis")
+    smart_context, _ = router.context_manager.get_smart_context(
+        message, history, file_context, summary_context
     )
-    
-    print(f"\n📍 STEP 2: Task Execution")
-    print(f"   Planned step type: {step_type.upper()}")
-    
-    # Use the step_type from planner, don't re-route!
+
+    # Stage 2 + 3 + 4: Select → Execute → Validate (with retries)
     response_text = None
-    worker_name = None
-    success = False
-    duration = 0.0
-    extra_data = {}
-    max_retries = 2
-    
+    extra_data    = {}
+    worker_name   = "Master-Controller"
+    success       = False
+    duration      = 0.0
+    max_retries   = 2
+
     for attempt in range(max_retries):
         if attempt > 0:
-            print(f"\n   🔄 Retry attempt {attempt + 1}/{max_retries}")
-        
-        print(f"\n📍 STEP 3: Worker Selection (Attempt {attempt + 1})")
-        
-        # Use the planned step_type directly - don't re-route!
-        worker_type = step_type
-        print(f"   🔍 Looking for {worker_type} worker...")
-        available = get_available_agents(task_type=worker_type)
-            
-        # Enhanced fallback: Try related worker types if primary unavailable
+            print(f"\n   🔄 Retry {attempt + 1}/{max_retries}")
+
+        print(f"\n📍 Stage 2: Worker Selection (attempt {attempt + 1})")
+        available = get_available_agents(task_type=step_type)
+
+        # Fallback worker types if primary unavailable
         if not available:
-            print(f"   ⚠️  No {worker_type} workers available - trying fallbacks...")
             fallback_map = {
-                "coding": ["general", "analysis"],
-                "documentation": ["general", "analysis"],
-                "analysis": ["general", "documentation"],
-                "general": ["analysis", "documentation", "coding"],
-                "image_generation": ["coding", "analysis", "general"],  # any worker can generate images
+                "coding":         ["general", "analysis"],
+                "documentation":  ["general", "analysis"],
+                "analysis":       ["general", "documentation"],
+                "image_generation": ["analysis", "coding", "general"],
+                "general":        ["analysis", "documentation", "coding"],
             }
-            fallbacks = fallback_map.get(worker_type, ["general"])
-            for fallback_type in fallbacks:
-                print(f"      • Trying {fallback_type}...")
-                available = get_available_agents(task_type=fallback_type)
+            for fb_type in fallback_map.get(step_type, ["general"]):
+                available = get_available_agents(task_type=fb_type)
                 if available:
-                    print(f"   ✅ Found {len(available)} {fallback_type} worker(s)")
-                    worker_type = fallback_type
+                    print(f"   ↪ Fallback: using {fb_type} workers")
                     break
-        else:
-            print(f"   ✅ Found {len(available)} {worker_type} worker(s)")
-        
+
         if available:
-            worker = router.select_best_worker(worker_type, available)
-            
-            if worker:
-                print(f"   📤 Assigning task to {worker['agent_name']}...")
-                try:
-                    assign_task_to_agent(task_id, worker['agent_id'], order=attempt+1)
-                except Exception as _assign_err:
-                    # task_assignments PK conflict on retry is non-fatal
-                    print(f"   ⚠️ Task assignment note: {_assign_err}")
-                
-                # Send smart context to worker
-                response_text, success, duration, extra_data = worker_executor.execute(
-                    worker, message, file_data, smart_context
+            worker = router.select_best_worker(step_type, available)
+        else:
+            worker = None
+
+        if worker:
+            # ── Enqueue overflow to per-capability FIFO queue if worker busy ─
+            # AgentQueueManager.enqueue(capability, payload) drops the task into
+            # the correct per-agent-type deque. Any idle worker with that
+            # capability will pick it up automatically (FIFO order, work-stealing).
+            if worker.get('status') == 'busy':
+                queue_id = router.task_queue.enqueue(
+                    capability=step_type,           # routes to the right agent-type queue
+                    payload={"message": message, "task_id": task_id},
+                    priority=Priority.NORMAL
                 )
-                worker_name = worker['agent_name']
-                
-                if success:
-                    print(f"   ✅ Task completed by {worker_name} in {duration:.2f}s")
-                else:
-                    print(f"   ⚠️  Task failed on {worker_name} after {duration:.2f}s")
-                
-                store_execution_result(
-                    task_id, worker['agent_id'], response_text, success, duration
-                )
-            else:
-                # No healthy worker available - use master
-                print("   🧠 No healthy worker - Master handling directly...")
-                response_text = router.answer_directly(message, history)
-                worker_name = "Master-Controller"
-                success = True
-                duration = 0.0
-                extra_data = {}
-        
-        if not available or not response_text:
-            print("   🧠 Master handling directly...")
-            response_text = router.answer_directly(message, history)
-            worker_name = "Master-Controller"
-            success = True
-            duration = 0.0
-            extra_data = {}
-        
-        # VALIDATE THE ANSWER
-        print("\n📍 STEP 4: Answer Validation")
-        validation = router.validator.validate_answer(
-            message, response_text, worker_name
-        )
-        
-        print(f"   Quality Score: {validation['quality_score']}/10")
-        print(f"   Assessment: {validation.get('issues', 'No issues')}")
-        
-        # Debug: Check if extra_data has file
-        if extra_data and "file" in extra_data:
-            print(f"   📎 File data present: {extra_data['file'].get('filename', 'unknown')}")
-        
-        # Enhanced logging with quality score after validation
-        quality_score = validation.get('quality_score', None)
-        router.log_result(worker_name, success, duration, quality_score)
-        
-        if not validation["should_retry"] or validation["quality_score"] >= 6:
-            print("   ✅ Answer quality accepted")
+                print(f"   📥 Worker busy — queued in [{step_type}] queue as {queue_id[:8]}…")
+                # Fall through to master-brain for immediate response
+                worker = None
+
+        print("\n📍 Stage 3: Execution")
+        if worker:
+            try:
+                assign_task_to_agent(task_id, worker['agent_id'], order=attempt + 1)
+            except Exception:
+                pass  # PK conflict on retry — non-fatal
+
+            response_text, success, duration, extra_data = worker_executor.execute(
+                worker, message, file_data, smart_context
+            )
+            worker_name = worker['agent_name']
+
+            store_execution_result(task_id, worker['agent_id'], response_text, success, duration)
+        else:
+            print("   🧠 No worker available — master answering directly")
+            response_text = router.answer_directly(message, history, summary_context)
+            worker_name   = "Master-Controller"
+            success       = True
+            duration      = 0.0
+            extra_data    = {}
+
+        # Stage 4: Validation
+        print("\n📍 Stage 4: Answer Validation")
+        validation = router.validator.validate_answer(message, response_text, worker_name)
+
+        quality = validation['quality_score']
+        print(f"   Quality: {quality}/10 | Retry: {validation['should_retry']}")
+
+        router.log_result(worker_name, step_type, success, duration, quality)
+
+        if not validation["should_retry"] or quality >= 6:
+            print("   ✅ Quality accepted")
             break
         else:
-            print(f"   ⚠️  Quality too low (threshold: 6/10)")
-            if attempt < max_retries - 1:
-                print("   ↻ Retrying with different worker...")
-            else:
-                print("   ⚠️  Max retries reached - using current answer")
-    
-    execution_time = time.time() - start_time
-    print(f"\n   ⏱️  Total execution time: {execution_time:.2f}s")
-    if extra_data and "file" in extra_data:
-        print(f"   📎 Returning with file: {extra_data['file'].get('filename', 'unknown')}")
+            print(f"   ⚠️  Quality below threshold — retrying")
+
+    print(f"\n   ⏱️  Step total: {time.time() - start_time:.2f}s")
     return response_text, extra_data
 
+
+# =============================================================================
+# MULTI-STEP EXECUTOR
+# =============================================================================
 
 async def execute_multi_step(
     task_plan: Dict,
@@ -714,233 +743,223 @@ async def execute_multi_step(
     file_context: str,
     history: List[Dict],
     conversation_id: str,
-    user_id: str
-) -> tuple[str, Dict]:
-    """Execute multi-step task plan
-    Returns: (response_text, extra_data)
-    """
-    
-    steps = task_plan["steps"]
-    accumulated_context = file_context
-    final_response = ""
+    user_id: str,
+    summary_context: str = ""
+) -> tuple:
+    """Chain multiple single-step executions, feeding each result into the next."""
+    steps            = task_plan["steps"]
+    accumulated_ctx  = file_context
+    final_response   = ""
     final_extra_data = {}
-    
+
     print(f"\n{'='*60}")
-    print(f"🎯 MULTI-STEP EXECUTION: {len(steps)} steps")
-    print(f"   Plan: {' → '.join(steps)}")
+    print(f"🎯 MULTI-STEP: {' → '.join(steps)}")
     print(f"{'='*60}")
-    
+
     for i, step_type in enumerate(steps):
         print(f"\n{'─'*60}")
         print(f"📍 STEP {i + 1}/{len(steps)}: {step_type.upper()}")
         print(f"{'─'*60}")
-        
+
         if i == 0:
             step_message = message
         else:
-            step_message = f"""Continue from previous step.
+            step_message = (
+                f"Continue from previous step.\n\n"
+                f"Original task: {message}\n\n"
+                f"Previous result:\n{final_response[:500]}...\n\n"
+                f"Now perform: {step_type}"
+            )
 
-Original task: {message}
-
-Previous step result:
-{final_response[:500]}...
-
-Now perform: {step_type}"""
-        
-        step_response, step_extra_data = await execute_single_step(
-            step_type, step_message, file_data, 
-            accumulated_context, history, conversation_id, user_id
+        step_response, step_extra = await execute_single_step(
+            step_type, step_message, file_data,
+            accumulated_ctx, history, conversation_id, user_id, summary_context
         )
-        
+
         if i == 0:
-            final_response = step_response
-            final_extra_data = step_extra_data
+            final_response   = step_response
+            final_extra_data = step_extra
         else:
-            final_response = f"{final_response}\n\n---\n\n{step_response}"
-            # Keep the last step's extra data (like files)
-            if step_extra_data:
-                final_extra_data = step_extra_data
-        
-        accumulated_context += f"\n\nStep {i + 1} ({step_type}) result:\n{step_response[:500]}"
-        
-        if router.planner.should_continue_to_next_step(i, len(steps), step_response):
-            continue
-        else:
-            print(f"\n⚠️ Stopping execution after step {i + 1}")
+            final_response   = f"{final_response}\n\n---\n\n{step_response}"
+            if step_extra:
+                final_extra_data = step_extra
+
+        accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:500]}"
+
+        if not router.planner.should_continue_to_next_step(i, len(steps), step_response):
+            print(f"\n⚠️  Halting after step {i + 1} (step indicated failure)")
             break
-    
+
     print(f"\n{'='*60}")
-    print(f"✅ Multi-step execution complete")
+    print("✅ Multi-step complete")
     print(f"{'='*60}")
-    
+
     return final_response, final_extra_data
 
 
 # =============================================================================
-# AGENT MANAGEMENT
+# AGENT MANAGEMENT ENDPOINTS
 # =============================================================================
 
 @app.post("/register_agent")
 async def register_agent_endpoint(data: dict):
-    """Register AI agent"""
+    """Register a worker agent with the master."""
     try:
-        agent_name = data.get('agent_name')
-        capability = data.get('capability')
-        host = data.get('host', 'localhost')
-        port = data.get('port', 5000)
-        hardware_stats = data.get('hardware_stats', {})
-        
-        agent_id = register_agent(agent_name, capability, host, port, hardware_stats)
+        agent_id = register_agent(
+            data.get('agent_name'),
+            data.get('capability'),
+            data.get('host', 'localhost'),
+            data.get('port', 5000),
+            data.get('hardware_stats', {})
+        )
+        log_system_event("info", f"Agent {data.get('agent_name')} registered (id={agent_id})")
 
-        # FIX: log_system_event only accepts log_type and message - no agent_id kwarg
-        log_system_event("info", f"Agent {agent_name} registered (ID: {agent_id})")
-        
-        print(f"✅ Agent registered: {agent_name} (ID: {agent_id})")
-        print(f"   Type: {capability}")
-        
-        return {"agent_id": agent_id, "message": f"Agent {agent_name} registered"}
-        
+        # ── Register with AgentQueueManager ──────────────────────────────────
+        # capability can be a single string OR a list (future-proof).
+        # e.g. {"capability": "coding"} or {"capability": ["coding", "general"]}
+        if router:
+            raw_caps = data.get('capability', 'general')
+            caps = raw_caps if isinstance(raw_caps, list) else [raw_caps]
+            router.task_queue.register_agent(data.get('agent_name'), caps)
+        # ─────────────────────────────────────────────────────────────────────
+
+        print(f"✅ Registered: {data.get('agent_name')} (id={agent_id})")
+        return {"agent_id": agent_id, "message": f"Agent {data.get('agent_name')} registered"}
     except Exception as e:
         print(f"❌ Registration failed: {e}")
         raise HTTPException(500, str(e))
 
+
 @app.post("/agent_heartbeat")
 async def agent_heartbeat_endpoint(data: dict):
-    """Receive heartbeat from agent"""
+    """Receive periodic heartbeat from an agent."""
     try:
         agent_name = data.get('agent_name')
-        status = data.get('status', 'idle')
-        hardware_stats = data.get('hardware_stats', {})
-        
-        update_agent_heartbeat(agent_name, status, hardware_stats)
-        
-        # Update health monitor
+        status     = data.get('status', 'idle')
+        update_agent_heartbeat(agent_name, status, data.get('hardware_stats', {}))
         if router:
             router.health_monitor.update_heartbeat(agent_name, status)
-        
         return {"message": "Heartbeat received"}
-        
     except Exception as e:
         return {"error": str(e)}
 
+
 @app.get("/list_workers")
 def list_workers():
-    """Get system stats"""
+    """List all workers and system stats."""
     try:
-        stats = get_system_stats()
-        
-        validation_stats = {}
-        if router and router.validator:
-            validation_stats = router.validator.get_validation_stats()
-        
         return {
-            "system": stats,
+            "system": get_system_stats(),
             "router_stats": router.worker_stats if router else {},
-            "validation_stats": validation_stats,
+            "validation_stats": router.validator.get_validation_stats() if router else {},
+            "queue_stats": router.task_queue.get_queue_stats() if router else {},
+            "performance_insights": router.tracker.get_system_insights() if router else {},
             "version": "9.5 - The Ultimate"
         }
     except Exception as e:
         return {"error": str(e)}
 
+
 @app.get("/health")
 def health_check():
-    """Health check endpoint"""
+    """Simple health check."""
     return {
         "status": "ok",
         "version": "9.5",
-        "ai_enabled": router.client is not None if router else False,
+        "ai_enabled": (router.client is not None) if router else False,
         "features": {
             "task_planning": True,
             "answer_validation": True,
             "multi_step_execution": True,
             "health_monitoring": True,
             "response_caching": True,
-            "performance_analytics": True,
-            "load_balancing": True
-        }
+            "ml_performance_tracking": True,
+            "task_queue": True,
+            "conversation_summarisation": True,        }
     }
+
 
 @app.get("/diagnostics")
 def get_diagnostics():
-    """Comprehensive system diagnostics and performance report"""
+    """Comprehensive diagnostics — performance, health, cache, validation."""
     try:
         if not router:
             return {"error": "Router not initialized"}
-        
-        # Get all system metrics
-        health_report = router.health_monitor.get_health_report()
-        cache_stats = router.cache.get_stats()
-        analytics_report = router.analytics.get_comprehensive_report()
-        validation_stats = router.validator.get_validation_stats()
-        
-        # Generate system health score (0-10)
-        healthy_workers = health_report.get("healthy", 0)
-        total_workers = health_report.get("total_workers", 1)
-        worker_health_score = (healthy_workers / total_workers * 10) if total_workers > 0 else 0
-        
-        cache_efficiency = float(cache_stats.get("efficiency", "0%").rstrip('%'))
-        cache_score = min(cache_efficiency / 10, 10)  # Up to 10 for 100% efficiency
-        
-        # Overall system score
-        system_score = (
-            worker_health_score * 0.4 +  # 40% worker health
-            cache_score * 0.2 +          # 20% cache efficiency
-            min(validation_stats.get("avg_quality", 0), 10) * 0.4  # 40% answer quality
-        )
-        
-        return {
-            "system_score": f"{system_score:.1f}/10",
-            "timestamp": datetime.now().isoformat(),
-            "version": "9.5 - The Ultimate",
-            "worker_health": health_report,
-            "cache_performance": cache_stats,
-            "analytics": analytics_report,
-            "validation_stats": validation_stats,
-            "system_status": "excellent" if system_score >= 8.5 else "good" if system_score >= 7 else "degraded"
-        }
-    except Exception as e:
-        return {"error": str(e), "details": "Diagnostics failed"}
 
-@app.post("/cache/clear")
-def clear_cache():
-    """Clear response cache"""
-    try:
-        if router:
-            router.cache.clear_all()
-            return {"message": "Cache cleared successfully"}
-        return {"error": "Router not initialized"}
+        health_report    = router.health_monitor.get_health_report()
+        cache_stats      = router.cache.get_stats()
+        perf_insights    = router.tracker.get_system_insights()
+        validation_stats = router.validator.get_validation_stats()
+
+        healthy_workers  = health_report.get("healthy", 0)
+        total_workers    = max(health_report.get("total_workers", 1), 1)
+        worker_score     = (healthy_workers / total_workers) * 10
+
+        cache_efficiency = float(cache_stats.get("efficiency", "0%").rstrip('%'))
+        cache_score      = min(cache_efficiency / 10, 10)
+
+        # avg_quality key is consistent with AnswerValidator.get_validation_stats()
+        avg_quality      = validation_stats.get("avg_quality", 0)
+        system_score     = worker_score * 0.4 + cache_score * 0.2 + min(avg_quality, 10) * 0.4
+
+        return {
+            "system_score":    f"{system_score:.1f}/10",
+            "system_status":   "excellent" if system_score >= 8.5 else "good" if system_score >= 7 else "degraded",
+            "timestamp":       datetime.now().isoformat(),
+            "version":         "9.5 - The Ultimate",
+            "worker_health":   health_report,
+            "cache":           cache_stats,
+            "performance":     perf_insights,
+            "validation":      validation_stats,
+            "queue":           router.task_queue.get_queue_stats(),
+        }
     except Exception as e:
         return {"error": str(e)}
 
-# File storage for downloads (in-memory)
-_file_storage = {}
+
+@app.post("/cache/clear")
+def clear_cache():
+    """Manually clear the response cache."""
+    if not router:
+        return {"error": "Router not initialized"}
+    router.cache.clear_all()
+    return {"message": "Cache cleared"}
+
 
 @app.post("/store_file")
 async def store_file(data: dict):
-    """Store generated file for download"""
-    file_id = f"file_{int(time.time())}_{hash(data.get('filename', '')) % 10000}"
+    """Store a generated file for later download."""
+    file_id = f"file_{int(time.time())}_{abs(hash(data.get('filename', ''))) % 10000}"
     _file_storage[file_id] = {
-        "content": data.get("content"),
-        "filename": data.get("filename"),
+        "content":   data.get("content"),
+        "filename":  data.get("filename"),
         "mime_type": data.get("mime_type", "application/octet-stream")
     }
     return {"file_id": file_id, "filename": data.get("filename")}
 
+
 @app.get("/download/{file_id}")
 async def download_file(file_id: str):
-    """Download stored file"""
+    """Download a previously stored file."""
     if file_id not in _file_storage:
         raise HTTPException(404, "File not found")
 
-    file_data = _file_storage[file_id]
-    import base64
-    content = base64.b64decode(file_data["content"])
-
+    f       = _file_storage[file_id]
+    content = base64.b64decode(f["content"])
     return Response(
         content=content,
-        media_type=file_data["mime_type"],
-        headers={"Content-Disposition": f'attachment; filename="{file_data["filename"]}"'}
+        media_type=f["mime_type"],
+        headers={"Content-Disposition": f'attachment; filename="{f["filename"]}"'}
     )
+
+
+@app.get("/queue/stats")
+def queue_stats():
+    """AgentQueueManager status — one section per capability queue."""
+    if not router:
+        return {"error": "Router not initialized"}
+    return router.task_queue.get_queue_stats()
+
 
 # =============================================================================
 # RUN
@@ -955,11 +974,10 @@ if __name__ == "__main__":
         timeout_keep_alive=30
     )
     server = uvicorn.Server(config)
-    
     try:
         server.run()
     except KeyboardInterrupt:
-        print("\n🛑 Master stopped by user")
+        print("\n🛑 Master stopped")
     except Exception as e:
         print(f"\n❌ Master crashed: {e}")
         raise

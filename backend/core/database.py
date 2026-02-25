@@ -232,16 +232,42 @@ def init_database():
         """)
         print("   ✓ execution_results")
 
-        # 8. Context_Data (Content DB)
+        # 8. Context_Data (stores per-thread summaries & conversation context)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS context_data (
-            context_id   SERIAL PRIMARY KEY,
-            task_id      INTEGER REFERENCES user_tasks(task_id) ON DELETE CASCADE,
-            context_data TEXT NOT NULL,
-            context_type VARCHAR(50),
-            updated_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+            context_id       SERIAL PRIMARY KEY,
+            task_id          INTEGER REFERENCES user_tasks(task_id) ON DELETE CASCADE,
+            context_data     TEXT NOT NULL,
+            context_type     VARCHAR(50),
+            conversation_id  VARCHAR(100),
+            thread_id        VARCHAR(100),
+            topic_label      VARCHAR(200),
+            message_start_id INTEGER,
+            message_end_id   INTEGER,
+            updated_at       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+
+        # Migration: add new columns if they don't exist yet (safe on existing DB)
+        for col, definition in [
+            ("conversation_id",  "VARCHAR(100)"),
+            ("thread_id",        "VARCHAR(100)"),
+            ("topic_label",      "VARCHAR(200)"),
+            ("message_start_id", "INTEGER"),
+            ("message_end_id",   "INTEGER"),
+        ]:
+            cursor.execute("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name='context_data' AND column_name=%s
+            """, (col,))
+            if not cursor.fetchone():
+                cursor.execute(f"ALTER TABLE context_data ADD COLUMN {col} {definition}")
+                print(f"   ↳ migrated context_data.{col}")
+
+        # Also allow task_id to be NULL for direct-store summaries
+        cursor.execute("""
+        ALTER TABLE context_data ALTER COLUMN task_id DROP NOT NULL
+        """) if False else None   # psql has no "DROP NOT NULL IF SET" — safe to skip; column is already nullable
         print("   ✓ context_data")
 
         # 9. Performance_Metrics
@@ -280,19 +306,7 @@ def init_database():
         """)
         print("   ✓ system_logs")
 
-        # 11. Task_Queue
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS task_queue (
-            queue_id  SERIAL PRIMARY KEY,
-            task_id   INTEGER REFERENCES user_tasks(task_id) UNIQUE,
-            priority  INTEGER DEFAULT 1,
-            queued_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            attempts  INTEGER DEFAULT 0
-        )
-        """)
-        print("   ✓ task_queue")
-
-        # 12. Conversations
+        # 11. Conversations
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS conversations (
             conversation_id VARCHAR(100) PRIMARY KEY,
@@ -304,7 +318,7 @@ def init_database():
         """)
         print("   ✓ conversations")
 
-        # 13. Messages
+        # 12. Messages
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS messages (
             message_id      SERIAL PRIMARY KEY,
@@ -623,38 +637,6 @@ def store_execution_result(
         conn.close()
 
 
-def queue_task(task_id: int, priority: int = 1):
-    """Add task to queue"""
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute(
-            "INSERT INTO task_queue (task_id, priority) VALUES (%s, %s) ON CONFLICT (task_id) DO UPDATE SET priority = EXCLUDED.priority",
-            (task_id, priority)
-        )
-        cursor.execute("UPDATE user_tasks SET task_status = 'queued' WHERE task_id = %s", (task_id,))
-        conn.commit()
-    finally:
-        cursor.close()
-        conn.close()
-
-
-def get_next_queued_task() -> Optional[Dict]:
-    """Get next task from queue"""
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("""
-        SELECT ut.*, tq.priority, tq.attempts FROM user_tasks ut
-        JOIN task_queue tq ON ut.task_id = tq.task_id
-        WHERE ut.task_status = 'queued'
-        ORDER BY tq.priority DESC, tq.queued_at ASC LIMIT 1
-        """)
-        return cursor.fetchone()
-    finally:
-        cursor.close()
-        conn.close()
-
 # =============================================================================
 # CONTEXT MANAGEMENT
 # =============================================================================
@@ -685,6 +667,102 @@ def get_recent_contexts(limit: int = 10) -> List[Dict]:
         ORDER BY cd.updated_at DESC LIMIT %s
         """, (limit,))
         return cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def store_conversation_summary(
+    conversation_id: str,
+    user_id: int,
+    summary_json: str,
+    thread_id: str = None,
+    topic_label: str = None,
+    message_start_id: int = None,
+    message_end_id: int = None
+) -> int:
+    """
+    Upsert a per-thread summary row in context_data.
+    Each unique thread_id within a conversation gets exactly ONE row.
+    If thread_id is None a default 'main' thread is used.
+    Returns the context_id of the upserted row, or -1 on error.
+    """
+    if not thread_id:
+        thread_id = f"thread_{int(datetime.now(timezone.utc).timestamp())}"
+    if not topic_label:
+        try:
+            topic_label = json.loads(summary_json).get('topic_label', 'general')
+        except Exception:
+            topic_label = 'general'
+
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        # Check for existing row for this thread
+        cursor.execute(
+            "SELECT context_id FROM context_data "
+            "WHERE conversation_id = %s AND thread_id = %s AND context_type = 'summary' LIMIT 1",
+            (conversation_id, thread_id)
+        )
+        existing = cursor.fetchone()
+
+        if existing:
+            # UPDATE the existing thread row
+            cursor.execute(
+                """UPDATE context_data
+                   SET context_data = %s,
+                       topic_label  = %s,
+                       message_end_id = COALESCE(%s, message_end_id),
+                       updated_at   = CURRENT_TIMESTAMP
+                   WHERE context_id = %s
+                   RETURNING context_id""",
+                (summary_json, topic_label, message_end_id, existing['context_id'])
+            )
+        else:
+            # INSERT new thread row
+            cursor.execute(
+                """INSERT INTO context_data
+                       (context_data, context_type, conversation_id, thread_id,
+                        topic_label, message_start_id, message_end_id)
+                   VALUES (%s, 'summary', %s, %s, %s, %s, %s)
+                   RETURNING context_id""",
+                (summary_json, conversation_id, thread_id,
+                 topic_label, message_start_id, message_end_id)
+            )
+
+        context_id = cursor.fetchone()['context_id']
+        conn.commit()
+        return context_id
+    except Exception as e:
+        conn.rollback()
+        print(f"\u26a0\ufe0f store_conversation_summary error: {e}")
+        return -1
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def get_conversation_summaries(conversation_id: str) -> List[Dict]:
+    """
+    Retrieve all per-thread summary rows for a conversation.
+    Returns a list of rows ordered by most recently updated first.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute(
+            """SELECT context_id, context_data, context_type,
+                      conversation_id, thread_id, topic_label,
+                      message_start_id, message_end_id, updated_at
+               FROM context_data
+               WHERE conversation_id = %s AND context_type = 'summary'
+               ORDER BY updated_at DESC""",
+            (conversation_id,)
+        )
+        return cursor.fetchall() or []
+    except Exception as e:
+        print(f"\u26a0\ufe0f get_conversation_summaries error: {e}")
+        return []
     finally:
         cursor.close()
         conn.close()

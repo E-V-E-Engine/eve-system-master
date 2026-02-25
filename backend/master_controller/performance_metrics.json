@@ -1,18 +1,57 @@
 {
   "Worker-Analysis": {
-    "success_count": 1,
+    "success_count": 10,
     "failure_count": 0,
-    "total_tasks": 1,
-    "avg_response_time": 23.745752811431885,
-    "avg_quality_score": 8,
+    "total_tasks": 10,
+    "avg_response_time": 3.1167083267122506,
+    "avg_quality_score": 7.125,
     "total_tokens_used": 0,
     "total_cost": 0.0,
     "last_failure_time": null,
     "consecutive_failures": 0,
     "uptime_percentage": 100.0,
     "task_types": {
-      "analysis": 1
-    }
+      "analysis": 10
+    },
+    "response_time_history": [
+      3.322829246520996,
+      3.568253755569458,
+      3.500572919845581,
+      3.7055864334106445,
+      3.255237102508545,
+      2.958753824234009,
+      3.176697254180908,
+      3.3741602897644043,
+      2.5521528720855713
+    ],
+    "success_history": [
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1,
+      1
+    ],
+    "quality_history": [
+      6,
+      7,
+      7,
+      7,
+      5,
+      6,
+      9,
+      6,
+      8
+    ],
+    "cost_per_task": 0.0,
+    "predicted_success_rate": 100.0,
+    "performance_trend": "learning",
+    "optimal_task_types": [],
+    "learning_phase": false,
+    "specialization_score": 0.0
   },
   "Worker-Coding": {
     "success_count": 0,
@@ -27,6 +66,15 @@
     "uptime_percentage": 0.0,
     "task_types": {
       "coding": 1
-    }
+    },
+    "response_time_history": [],
+    "success_history": [],
+    "quality_history": [],
+    "cost_per_task": 0.0,
+    "predicted_success_rate": 100.0,
+    "performance_trend": "stable",
+    "optimal_task_types": [],
+    "learning_phase": true,
+    "specialization_score": 0.0
   }
 }
