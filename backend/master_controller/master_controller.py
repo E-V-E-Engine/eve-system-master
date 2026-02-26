@@ -27,8 +27,10 @@ for _p in [_HERE, _BACKEND, _PROJECT]:
         sys.path.insert(0, _p)
 # ─────────────────────────────────────────────────────────────────────────────
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Response
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse as StarletteJSONResponse
 from datetime import datetime
 from typing import Dict, Optional, List
 import uvicorn
@@ -51,7 +53,7 @@ from core.database import (
     create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
     get_conversation_summaries
 )
-from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY
+from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, INTERNAL_API_KEY
 
 # Master subsystems
 from task_planner import TaskPlanner
@@ -385,7 +387,45 @@ class WorkerExecutor:
 router:         Optional[IntelligentRouter] = None
 file_processor  = FileProcessor()
 worker_executor = WorkerExecutor()
-_file_storage:  Dict = {}       # in-memory file store for /download
+class DiskFileStorage:
+    """Persist generated files to disk so they survive master restarts."""
+
+    def __init__(self, base_dir: str = None):
+        if base_dir is None:
+            base_dir = os.path.join(_BACKEND, "static", "generated_files")
+        self.base_dir = base_dir
+        os.makedirs(self.base_dir, exist_ok=True)
+
+    def store(self, file_id: str, content_b64: str, filename: str, mime_type: str):
+        """Save file content and metadata to disk."""
+        file_dir = os.path.join(self.base_dir, file_id)
+        os.makedirs(file_dir, exist_ok=True)
+        # Save raw binary
+        import base64 as _b64
+        with open(os.path.join(file_dir, filename), "wb") as f:
+            f.write(_b64.b64decode(content_b64))
+        # Save metadata
+        meta = {"filename": filename, "mime_type": mime_type}
+        with open(os.path.join(file_dir, "_meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+
+    def get(self, file_id: str) -> Optional[Dict]:
+        """Read file from disk. Returns {content_bytes, filename, mime_type} or None."""
+        file_dir = os.path.join(self.base_dir, file_id)
+        meta_path = os.path.join(file_dir, "_meta.json")
+        if not os.path.exists(meta_path):
+            return None
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        file_path = os.path.join(file_dir, meta["filename"])
+        if not os.path.exists(file_path):
+            return None
+        with open(file_path, "rb") as f:
+            content = f.read()
+        return {"content": content, "filename": meta["filename"], "mime_type": meta["mime_type"]}
+
+
+_file_storage = DiskFileStorage()  # disk-persistent file store
 
 
 # =============================================================================
@@ -444,11 +484,34 @@ app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:8000", "http://localhost:5173"],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+# ── Internal API key middleware ──────────────────────────────────────────────
+# If INTERNAL_API_KEY is set in .env, all endpoints except /health and /docs
+# require X-Internal-Key header. If not set, auth is skipped.
+
+class InternalAuthMiddleware(BaseHTTPMiddleware):
+    OPEN_PATHS = {"/health", "/docs", "/openapi.json"}
+
+    async def dispatch(self, request: Request, call_next):
+        if not INTERNAL_API_KEY:
+            return await call_next(request)  # no key configured → skip
+        if request.url.path in self.OPEN_PATHS:
+            return await call_next(request)  # health/docs always open
+        key = request.headers.get("X-Internal-Key", "")
+        if key != INTERNAL_API_KEY:
+            return StarletteJSONResponse(
+                {"error": "Unauthorized — invalid or missing X-Internal-Key"},
+                status_code=401
+            )
+        return await call_next(request)
+
+app.add_middleware(InternalAuthMiddleware)
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 # =============================================================================
@@ -473,8 +536,10 @@ async def process_message(
 
     # Conversation setup
     if not conversation_id:
-        conversation_id = f"{user_id}_{int(time.time())}"
-    create_or_get_conversation(conversation_id, user_id=1)
+        import uuid
+        conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
+    uid_int = int(user_id) if str(user_id).isdigit() else 1
+    create_or_get_conversation(conversation_id, user_id=uid_int)
     user_msg_id = store_message(conversation_id, 'user', message)
 
     # Process file uploads
@@ -634,7 +699,8 @@ async def execute_single_step(
     print(f"🎯 Step: {step_type.upper()} | {message[:60]}...")
     print(f"{'─'*60}")
 
-    task_id = create_task(user_id=1, task_desc=message, task_type=step_type, priority=1)
+    uid_int = int(user_id) if str(user_id).isdigit() else 1
+    task_id = create_task(user_id=uid_int, task_desc=message, task_type=step_type, priority=1)
 
     # Stage 1: Context
     print("\n📍 Stage 1: Context Analysis")
@@ -678,18 +744,9 @@ async def execute_single_step(
             worker = None
 
         if worker:
-            # ── Enqueue overflow to per-capability FIFO queue if worker busy ─
-            # AgentQueueManager.enqueue(capability, payload) drops the task into
-            # the correct per-agent-type deque. Any idle worker with that
-            # capability will pick it up automatically (FIFO order, work-stealing).
+            # If the selected worker is busy, fall through to master-brain
             if worker.get('status') == 'busy':
-                queue_id = router.task_queue.enqueue(
-                    capability=step_type,           # routes to the right agent-type queue
-                    payload={"message": message, "task_id": task_id},
-                    priority=Priority.NORMAL
-                )
-                print(f"   📥 Worker busy — queued in [{step_type}] queue as {queue_id[:8]}…")
-                # Fall through to master-brain for immediate response
+                print(f"   ⚠️  Worker {worker['agent_name']} busy — master will answer directly")
                 worker = None
 
         print("\n📍 Stage 3: Execution")
@@ -928,26 +985,26 @@ def clear_cache():
 
 @app.post("/store_file")
 async def store_file(data: dict):
-    """Store a generated file for later download."""
+    """Store a generated file to disk for later download."""
     file_id = f"file_{int(time.time())}_{abs(hash(data.get('filename', ''))) % 10000}"
-    _file_storage[file_id] = {
-        "content":   data.get("content"),
-        "filename":  data.get("filename"),
-        "mime_type": data.get("mime_type", "application/octet-stream")
-    }
+    _file_storage.store(
+        file_id,
+        data.get("content", ""),
+        data.get("filename", "unknown"),
+        data.get("mime_type", "application/octet-stream")
+    )
     return {"file_id": file_id, "filename": data.get("filename")}
 
 
 @app.get("/download/{file_id}")
 async def download_file(file_id: str):
-    """Download a previously stored file."""
-    if file_id not in _file_storage:
+    """Download a previously stored file from disk."""
+    f = _file_storage.get(file_id)
+    if f is None:
         raise HTTPException(404, "File not found")
 
-    f       = _file_storage[file_id]
-    content = base64.b64decode(f["content"])
     return Response(
-        content=content,
+        content=f["content"],
         media_type=f["mime_type"],
         headers={"Content-Disposition": f'attachment; filename="{f["filename"]}"'}
     )

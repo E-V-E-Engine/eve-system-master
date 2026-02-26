@@ -21,7 +21,7 @@ from worker_base import BaseWorker
 from document_parser import process_uploaded_files
 from file_generator import generate_file
 
-load_dotenv()
+
 
 class DocumentationWorker(BaseWorker):
     def __init__(self):
@@ -34,19 +34,19 @@ class DocumentationWorker(BaseWorker):
         # Use Ollama Cloud gemma3:27b-cloud as primary, Groq as fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
         self.ollama_model = "gemma3:27b-cloud"
-        self.ollama_client = None
+        self.ollama_chat = None
         try:
-            from ollama import Client
-            # Connect to Ollama Cloud instead of localhost
-            self.ollama_client = Client(host='https://ollama.com')
-            print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
-            print(f"   🌐 Connected to: https://ollama.com")
+            from ollama import chat as _ollama_chat
+            if self.ollama_api_key:
+                self.ollama_chat = _ollama_chat
+                print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
+                print(f"   🔑 OLLAMA_API_KEY configured")
+            else:
+                print("⚠️  No OLLAMA_API_KEY found. Ollama Cloud disabled.")
         except ImportError:
-            self.ollama_client = None
-            print("⚠️  Ollama Python package not installed. Ollama Cloud will not be available.")
+            print("⚠️  Ollama Python package not installed. Run: pip install ollama")
         except Exception as e:
-            self.ollama_client = None
-            print(f"⚠️  Ollama Cloud connection failed: {e}")
+            print(f"⚠️  Ollama Cloud init failed: {e}")
 
         self.api_provider = None
         self.model = None
@@ -87,49 +87,7 @@ class DocumentationWorker(BaseWorker):
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
     
-    def process_uploaded_files(self, files: list) -> str:
-        """
-        Process uploaded files and extract content
-        
-        Files come as: [{"filename": "test.txt", "content": "base64...", "mime_type": "text/plain"}]
-        """
-        if not files:
-            return ""
-        
-        processed_content = "\n\n📎 **Uploaded Files Content:**\n\n"
-        
-        for file in files:
-            filename = file.get("filename", "unknown")
-            content_base64 = file.get("content", "")
-            mime_type = file.get("mime_type", "unknown")
-            
-            print(f"   📄 Processing file: {filename} ({mime_type})")
-            
-            try:
-                # Decode base64 content
-                content_bytes = base64.b64decode(content_base64)
-                
-                # Try to decode as text
-                if "text" in mime_type or filename.endswith((".txt", ".md", ".py", ".js", ".html", ".css", ".json")):
-                    content_text = content_bytes.decode('utf-8', errors='ignore')
-                    processed_content += f"### File: {filename}\n```\n{content_text}\n```\n\n"
-                    print(f"      ✅ Extracted {len(content_text)} characters")
-                
-                elif mime_type == "application/pdf":
-                    # For PDFs, we'd need a PDF parser (not included yet)
-                    processed_content += f"### File: {filename}\n*PDF file detected - {len(content_bytes)} bytes*\n\n"
-                    print(f"      ⚠️ PDF detected - content extraction not yet implemented")
-                
-                else:
-                    # Binary file
-                    processed_content += f"### File: {filename}\n*Binary file - {len(content_bytes)} bytes ({mime_type})*\n\n"
-                    print(f"      ℹ️ Binary file - {len(content_bytes)} bytes")
-                    
-            except Exception as e:
-                processed_content += f"### File: {filename}\n*Error processing file: {str(e)}*\n\n"
-                print(f"      ❌ Error processing: {e}")
-        
-        return processed_content
+    
     
     async def execute_task(self, prompt: str, files: list = None):
         """Execute task - routes to documentation, image, or file generation"""
@@ -282,14 +240,30 @@ When writing documentation:
 - Format professionally with clear section headings
 
 User request: {prompt}"""
-            # Groq API call
-            response = self.client.chat.completions.create(
-                model=self.model,
-                messages=[{"role": "user", "content": full_prompt}],
-                temperature=0.3,
-                max_tokens=2500
-            )
-            result = response.choices[0].message.content
+
+            result = None
+
+            # 1. Try Ollama Cloud (primary)
+            if self.ollama_chat:
+                try:
+                    response = self.ollama_chat(
+                        model=self.ollama_model,
+                        messages=[{"role": "user", "content": full_prompt}]
+                    )
+                    result = response.message.content
+                    print(f"   ✅ Ollama Cloud ({self.ollama_model}) succeeded")
+                except Exception as ollama_err:
+                    print(f"   ⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+
+            # 2. Fallback to Groq
+            if not result:
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[{"role": "user", "content": full_prompt}],
+                    temperature=0.3,
+                    max_tokens=2500
+                )
+                result = response.choices[0].message.content
             execution_time = time.time() - start_time
 
             print(f"✅ Documentation task completed in {execution_time:.2f}s")

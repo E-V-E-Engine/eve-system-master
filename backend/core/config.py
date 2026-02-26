@@ -19,6 +19,10 @@ SECRET_KEY = os.getenv("SECRET_KEY", "ORCHESTRATION2026")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
+# Internal API key for master ↔ backend ↔ worker communication
+# If set, all internal HTTP calls must include X-Internal-Key header
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
+
 
 # =============================================================================
 # MASTER CONTROLLER SETTINGS

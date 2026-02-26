@@ -4,11 +4,8 @@ E.V.E. Tasks Router - backend/api/routers/tasks.py
 Architecture:
   React (5173)  →  FastAPI backend (8000)  →  Master Controller (8001)
 
-Duplicate fix:
-  The master controller also calls store_message internally, causing each
-  message to appear twice in the DB. We fix this in get_history by using
-  a DISTINCT ON (role, content) query ordered by message_id to keep only
-  the FIRST occurrence of each (role, content) pair, preserving order.
+Message storage is handled exclusively by the master controller.
+This router proxies requests and stores execution results only.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -22,14 +19,13 @@ import asyncio
 from api.deps import get_current_user
 from core.database import (
     create_or_get_conversation,
-    store_message,
     get_last_n_messages,
     get_connection,
     create_task,
     store_execution_result,
     log_system_event,
 )
-from core.config import MASTER_HOST, MASTER_PORT
+from core.config import MASTER_HOST, MASTER_PORT, INTERNAL_API_KEY
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
@@ -37,10 +33,18 @@ MASTER_HOST = os.getenv("MASTER_HOST", "localhost")
 MASTER_PORT = os.getenv("MASTER_PORT", "8001")
 MASTER_URL = f"http://{MASTER_HOST}:{MASTER_PORT}"
 
+# Headers for internal master ↔ backend communication
+_INTERNAL_HEADERS = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
+
 
 # ─── Master readiness check ───────────────────────────────────────────────────
 
+_master_confirmed = False  # cache: skip health poll after first success
+
 async def wait_for_master(retries: int = 10, delay: float = 1.5) -> bool:
+    global _master_confirmed
+    if _master_confirmed:
+        return True
     async with httpx.AsyncClient(timeout=3.0) as client:
         for attempt in range(retries):
             try:
@@ -48,6 +52,7 @@ async def wait_for_master(retries: int = 10, delay: float = 1.5) -> bool:
                 if resp.status_code == 200:
                     if attempt > 0:
                         print(f"   ✅ Master ready after {attempt + 1} attempts")
+                    _master_confirmed = True
                     return True
             except Exception:
                 pass
@@ -71,8 +76,7 @@ async def send_message(
         conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
     create_or_get_conversation(conversation_id, int(user_id))
 
-    # Store user message here (master may also store it — deduplicated on read)
-    store_message(conversation_id, "user", message)
+    # NOTE: message storage handled by master controller (avoids duplicates)
 
     task_id = None
     try:
@@ -121,6 +125,7 @@ async def send_message(
                 f"{MASTER_URL}/process_message",
                 data=form_data,
                 files=file_tuples if file_tuples else None,
+                headers=_INTERNAL_HEADERS,
             )
             response.raise_for_status()
             data = response.json()
@@ -130,14 +135,17 @@ async def send_message(
         master_success = True
 
     except httpx.TimeoutException:
+        _master_confirmed = False  # reset so next request re-checks
         log_system_event("error", "Master controller timeout")
         raise HTTPException(status_code=504, detail="Master controller timed out")
 
     except httpx.HTTPStatusError as e:
+        _master_confirmed = False  # reset so next request re-checks
         log_system_event("error", f"Master HTTP error: {e.response.status_code}")
         raise HTTPException(status_code=502, detail=f"Master controller error: {e.response.text[:200]}")
 
     except Exception as e:
+        _master_confirmed = False  # reset so next request re-checks
         err_detail = str(e)
         log_system_event("error", f"Master unreachable: {err_detail[:200]}")
         raise HTTPException(
@@ -148,10 +156,8 @@ async def send_message(
                 f"{MASTER_PORT}."
             ),
         )
-
     finally:
-        if ai_response:
-            store_message(conversation_id, "assistant", ai_response)
+        # NOTE: message storage handled by master controller (avoids duplicates)
 
         if task_id:
             try:

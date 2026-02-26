@@ -46,19 +46,19 @@ class CodingWorker(BaseWorker):
         # Ollama Cloud (kimi-k2.5:cloud) primary, Groq fallback, NVIDIA fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
         self.ollama_model = "kimi-k2.5:cloud"
-        self.ollama_client = None
+        self.ollama_chat = None
         try:
-            from ollama import Client
-            # Connect to Ollama Cloud instead of localhost
-            self.ollama_client = Client(host='https://ollama.com')
-            print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
-            print(f"   🌐 Connected to: https://ollama.com")
+            from ollama import chat as _ollama_chat
+            if self.ollama_api_key:
+                self.ollama_chat = _ollama_chat
+                print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
+                print(f"   🔑 OLLAMA_API_KEY configured")
+            else:
+                print("⚠️  No OLLAMA_API_KEY found. Ollama Cloud disabled.")
         except ImportError:
-            self.ollama_client = None
-            print("⚠️  Ollama Python package not installed. Ollama Cloud will not be available.")
+            print("⚠️  Ollama Python package not installed. Run: pip install ollama")
         except Exception as e:
-            self.ollama_client = None
-            print(f"⚠️  Ollama Cloud connection failed: {e}")
+            print(f"⚠️  Ollama Cloud init failed: {e}")
 
         api_key = os.getenv("GROQ_API_KEY")
         if not api_key:
@@ -98,54 +98,6 @@ class CodingWorker(BaseWorker):
             "create pic", "generate photo", "create photo", "draw me"
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
-    
-    def process_uploaded_files(self, files: list) -> str:
-        """Process uploaded files and extract code content"""
-        if not files:
-            return ""
-        
-        processed_content = "\n\n📎 **Uploaded Files Content:**\n\n"
-        
-        for file in files:
-            filename = file.get("filename", "unknown")
-            content_base64 = file.get("content", "")
-            mime_type = file.get("mime_type", "unknown")
-            
-            print(f"   📄 Processing file: {filename} ({mime_type})")
-            
-            try:
-                # Decode base64 content
-                content_bytes = base64.b64decode(content_base64)
-                
-                # Try to decode as text (code files)
-                content_text = content_bytes.decode('utf-8', errors='ignore')
-                
-                # Detect file type by extension
-                if filename.endswith(('.py', '.js', '.java', '.cpp', '.c', '.cs', '.go', '.rs', '.php', '.rb', '.swift', '.kt')):
-                    # Code file
-                    lang = filename.split('.')[-1]
-                    processed_content += f"### File: {filename} ({lang.upper()} code)\n```{lang}\n{content_text}\n```\n\n"
-                    print(f"      ✅ Extracted {len(content_text)} characters of {lang.upper()} code")
-                
-                elif filename.endswith(('.html', '.css', '.xml', '.json', '.yaml', '.yml', '.md', '.txt')):
-                    # Text/markup file
-                    processed_content += f"### File: {filename}\n```\n{content_text}\n```\n\n"
-                    print(f"      ✅ Extracted {len(content_text)} characters")
-                
-                else:
-                    # Try as text anyway
-                    if len(content_text) > 0 and len(content_text) < 50000:  # Reasonable text size
-                        processed_content += f"### File: {filename}\n```\n{content_text}\n```\n\n"
-                        print(f"      ✅ Extracted {len(content_text)} characters")
-                    else:
-                        processed_content += f"### File: {filename}\n*Binary file - {len(content_bytes)} bytes*\n\n"
-                        print(f"      ℹ️ Binary file - {len(content_bytes)} bytes")
-                    
-            except Exception as e:
-                processed_content += f"### File: {filename}\n*Error processing file: {str(e)}*\n\n"
-                print(f"      ❌ Error processing: {e}")
-        
-        return processed_content
     
     async def execute_task(self, prompt: str, files: list = None):
         """Execute task - routes to coding or image generation"""
@@ -236,13 +188,13 @@ class CodingWorker(BaseWorker):
         
         # Use Ollama Cloud (kimi-k2.5:cloud) as primary, Groq as first fallback, NVIDIA as second fallback
         # 1. Try Ollama Cloud
-        if self.ollama_client:
+        if self.ollama_chat:
             try:
-                response = self.ollama_client.chat(
+                response = self.ollama_chat(
                     model=self.ollama_model,
                     messages=[{"role": "user", "content": prompt}]
                 )
-                result = response['message']['content']
+                result = response.message.content
                 execution_time = time.time() - start_time
                 print(f"✅ Coding task completed with Ollama Cloud in {execution_time:.2f}s")
                 return {

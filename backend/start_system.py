@@ -85,7 +85,6 @@ if not master_script.exists():
     print(f"Missing: {master_script}")
     sys.exit(1)
 
-master_log = open_log("master")
 master_process = subprocess.Popen(
     [sys.executable, str(master_script)],
     cwd=str(master_script.parent),
@@ -113,7 +112,7 @@ def wait_for_master(host, port, timeout=60):
                 if r.json().get("status") == "ok":
                     print(f"\n   ✅ Master healthy ({int(time.time()-start)}s)")
                     return True
-        except:
+        except Exception:
             pass
 
         print(f"   Waiting... {int(time.time()-start)}s", end="\r")
