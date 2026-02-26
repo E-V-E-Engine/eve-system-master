@@ -1,6 +1,6 @@
 # E.V.E. System 🤖
 
-> **Evolutionary Virtual Engine** — AI-powered multi-worker system with distributed task processing
+> **Execution Versatility Engine** — AI-powered multi-worker system with distributed task processing
 
 ## Architecture
 
