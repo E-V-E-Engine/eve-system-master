@@ -40,7 +40,7 @@ React Frontend (5173)  →  FastAPI Backend (8000)  →  Master Controller (8001
 
 ```bash
 cd frontend
-npm install
+npm i
 npm run dev
 ```
 
