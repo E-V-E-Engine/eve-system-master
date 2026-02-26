@@ -45,14 +45,14 @@ class AnalysisWorker(BaseWorker):
             port=5003
         )
         
-        # Use Ollama Cloud qwen3-next as primary, Groq as fallback
+        # Use Ollama Cloud qwen3-next:80b-cloud as primary, Groq as fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
-        self.ollama_model = "qwen3-next"
-        self.ollama_chat = None
+        self.ollama_model = "qwen3-next:80b-cloud"
+        self.ollama_client = None
         try:
-            from ollama import chat as _ollama_chat
+            from ollama import Client as _OllamaClient
             if self.ollama_api_key:
-                self.ollama_chat = _ollama_chat
+                self.ollama_client = _OllamaClient(timeout=60)
                 print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
                 print(f"   🔑 OLLAMA_API_KEY configured")
             else:
@@ -187,9 +187,9 @@ class AnalysisWorker(BaseWorker):
         start_time = time.time()
         try:
             # 1. Try Ollama Cloud (primary)
-            if self.ollama_chat:
+            if self.ollama_client:
                 try:
-                    response = self.ollama_chat(
+                    response = self.ollama_client.chat(
                         model=self.ollama_model,
                         messages=[{"role": "user", "content": prompt}]
                     )

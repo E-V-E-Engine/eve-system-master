@@ -34,11 +34,11 @@ class DocumentationWorker(BaseWorker):
         # Use Ollama Cloud gemma3:27b-cloud as primary, Groq as fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
         self.ollama_model = "gemma3:27b-cloud"
-        self.ollama_chat = None
+        self.ollama_client = None
         try:
-            from ollama import chat as _ollama_chat
+            from ollama import Client as _OllamaClient
             if self.ollama_api_key:
-                self.ollama_chat = _ollama_chat
+                self.ollama_client = _OllamaClient(timeout=60)
                 print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
                 print(f"   🔑 OLLAMA_API_KEY configured")
             else:
@@ -244,9 +244,9 @@ User request: {prompt}"""
             result = None
 
             # 1. Try Ollama Cloud (primary)
-            if self.ollama_chat:
+            if self.ollama_client:
                 try:
-                    response = self.ollama_chat(
+                    response = self.ollama_client.chat(
                         model=self.ollama_model,
                         messages=[{"role": "user", "content": full_prompt}]
                     )
