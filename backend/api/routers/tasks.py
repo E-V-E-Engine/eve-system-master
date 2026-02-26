@@ -2,10 +2,11 @@
 E.V.E. Tasks Router - backend/api/routers/tasks.py
 
 Architecture:
-  React (5173)  →  FastAPI backend (8000)  →  Master Controller (8001)
+  React (5173)  →  FastAPI backend (8000)  →  Master Controller (8001/8002)
 
 Message storage is handled exclusively by the master controller.
 This router proxies requests and stores execution results only.
+Supports multi-master failover: auto-discovers active master from DB.
 """
 
 from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
@@ -24,17 +25,55 @@ from core.database import (
     create_task,
     store_execution_result,
     log_system_event,
+    get_active_master,
+    get_all_masters,
+    set_active_master,
 )
-from core.config import MASTER_HOST, MASTER_PORT, INTERNAL_API_KEY
+from core.config import INTERNAL_API_KEY
 
 router = APIRouter(prefix="/api/tasks", tags=["tasks"])
 
-MASTER_HOST = os.getenv("MASTER_HOST", "localhost")
-MASTER_PORT = os.getenv("MASTER_PORT", "8001")
-MASTER_URL = f"http://{MASTER_HOST}:{MASTER_PORT}"
+# Fallback master URL (used if DB has no masters registered yet)
+_FALLBACK_MASTER_HOST = os.getenv("MASTER_HOST", "localhost")
+_FALLBACK_MASTER_PORT = os.getenv("MASTER_PORT", "8001")
 
 # Headers for internal master ↔ backend communication
 _INTERNAL_HEADERS = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
+
+
+# ─── Smart Master Discovery ──────────────────────────────────────────────────
+
+def _get_master_url() -> str:
+    """
+    Get the URL of the currently active master from the DB.
+    Falls back to env-configured host:port if no active master is found.
+    """
+    try:
+        active = get_active_master()
+        if active:
+            return f"http://{active['host']}:{active['port']}"
+    except Exception:
+        pass
+    return f"http://{_FALLBACK_MASTER_HOST}:{_FALLBACK_MASTER_PORT}"
+
+
+def _get_all_master_urls() -> List[str]:
+    """
+    Get URLs for ALL registered masters (for failover attempts).
+    Active master is listed first.
+    """
+    urls = []
+    try:
+        masters = get_all_masters()
+        # Sort: active first
+        masters.sort(key=lambda m: (not m.get('active', False)))
+        for m in masters:
+            urls.append(f"http://{m['host']}:{m['port']}")
+    except Exception:
+        pass
+    if not urls:
+        urls.append(f"http://{_FALLBACK_MASTER_HOST}:{_FALLBACK_MASTER_PORT}")
+    return urls
 
 
 # ─── Master readiness check ───────────────────────────────────────────────────
@@ -45,17 +84,19 @@ async def wait_for_master(retries: int = 10, delay: float = 1.5) -> bool:
     global _master_confirmed
     if _master_confirmed:
         return True
+    master_urls = _get_all_master_urls()
     async with httpx.AsyncClient(timeout=3.0) as client:
         for attempt in range(retries):
-            try:
-                resp = await client.get(f"{MASTER_URL}/health")
-                if resp.status_code == 200:
-                    if attempt > 0:
-                        print(f"   ✅ Master ready after {attempt + 1} attempts")
-                    _master_confirmed = True
-                    return True
-            except Exception:
-                pass
+            for url in master_urls:
+                try:
+                    resp = await client.get(f"{url}/health")
+                    if resp.status_code == 200:
+                        if attempt > 0:
+                            print(f"   ✅ Master ready at {url} after {attempt + 1} attempts")
+                        _master_confirmed = True
+                        return True
+                except Exception:
+                    pass
             if attempt < retries - 1:
                 await asyncio.sleep(delay)
     return False
@@ -92,11 +133,11 @@ async def send_message(
 
     master_ready = await wait_for_master(retries=10, delay=1.5)
     if not master_ready:
-        log_system_event("error", f"Master not ready after retries - user {user_id}")
+        log_system_event("error", f"No master ready after retries - user {user_id}")
         raise HTTPException(
             status_code=503,
             detail=(
-                f"Master controller on port {MASTER_PORT} is not responding. "
+                "No master controller is responding. "
                 "Make sure start_system.py has been run and wait a few seconds before retrying."
             ),
         )
@@ -121,39 +162,69 @@ async def send_message(
                         ("files", (f.filename, content, f.content_type or "application/octet-stream"))
                     )
 
-            response = await client.post(
-                f"{MASTER_URL}/process_message",
-                data=form_data,
-                files=file_tuples if file_tuples else None,
-                headers=_INTERNAL_HEADERS,
-            )
-            response.raise_for_status()
-            data = response.json()
+            # Try each master (active first, then standbys)
+            master_urls = _get_all_master_urls()
+            last_error = None
 
-        ai_response = data.get("response", "")
-        extra_file = data.get("file")
-        master_success = True
+            for master_url in master_urls:
+                try:
+                    response = await client.post(
+                        f"{master_url}/process_message",
+                        data=form_data,
+                        files=file_tuples if file_tuples else None,
+                        headers=_INTERNAL_HEADERS,
+                    )
+                    response.raise_for_status()
+                    data = response.json()
+
+                    ai_response = data.get("response", "")
+                    extra_file = data.get("file")
+                    master_success = True
+
+                    # If this wasn't the first (active) master, promote it
+                    if master_url != master_urls[0]:
+                        print(f"🔄 Failover: {master_urls[0]} → {master_url}")
+                        # Extract master_id from DB to promote
+                        try:
+                            all_masters = get_all_masters()
+                            for m in all_masters:
+                                if f"http://{m['host']}:{m['port']}" == master_url:
+                                    set_active_master(m['master_id'])
+                                    log_system_event("info", f"Failover: promoted {m['master_id']} to active")
+                                    break
+                        except Exception:
+                            pass
+
+                    break  # success — stop trying other masters
+
+                except Exception as e:
+                    last_error = e
+                    print(f"⚠️  Master {master_url} failed: {e}")
+                    continue  # try next master
+
+            if not master_success:
+                _master_confirmed = False
+                raise last_error or Exception("All masters unreachable")
 
     except httpx.TimeoutException:
-        _master_confirmed = False  # reset so next request re-checks
-        log_system_event("error", "Master controller timeout")
+        _master_confirmed = False
+        log_system_event("error", "All master controllers timed out")
         raise HTTPException(status_code=504, detail="Master controller timed out")
 
     except httpx.HTTPStatusError as e:
-        _master_confirmed = False  # reset so next request re-checks
+        _master_confirmed = False
         log_system_event("error", f"Master HTTP error: {e.response.status_code}")
         raise HTTPException(status_code=502, detail=f"Master controller error: {e.response.text[:200]}")
 
     except Exception as e:
-        _master_confirmed = False  # reset so next request re-checks
+        _master_confirmed = False
         err_detail = str(e)
-        log_system_event("error", f"Master unreachable: {err_detail[:200]}")
+        log_system_event("error", f"All masters unreachable: {err_detail[:200]}")
         raise HTTPException(
             status_code=503,
             detail=(
-                f"Master controller unreachable: {err_detail}\n\n"
-                "Make sure start_system.py has been run and the master is on port "
-                f"{MASTER_PORT}."
+                f"All master controllers unreachable: {err_detail}\n\n"
+                "Make sure start_system.py has been run."
             ),
         )
     finally:

@@ -29,7 +29,7 @@ INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
 # =============================================================================
 
 MASTER_HOST = "0.0.0.0"
-MASTER_PORT = 8001
+MASTER_PORT = int(os.getenv("MASTER_PORT", 8001))
 MASTER_ID = os.getenv("MASTER_ID", "master-1")
 
 MASTER_HEARTBEAT_INTERVAL = 3
@@ -44,6 +44,7 @@ HEALTH_CHECK_INTERVAL = 5
 
 AI_PROVIDER = "groq"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "")
 MASTER_AI_MODEL = "groq/compound"  # Best for intelligent routing
 
 AI_MAX_TOKENS = 1000

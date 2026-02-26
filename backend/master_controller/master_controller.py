@@ -41,6 +41,7 @@ import base64
 import json
 from contextlib import asynccontextmanager
 from groq import Groq
+from openai import OpenAI
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -53,7 +54,8 @@ from core.database import (
     create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
     get_conversation_summaries
 )
-from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, INTERNAL_API_KEY
+from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, CEREBRAS_API_KEY, INTERNAL_API_KEY
+from core.database import register_master as db_register_master
 
 # Master subsystems
 from task_planner import TaskPlanner
@@ -62,6 +64,7 @@ from context_manager import ContextManager, ConversationMemory
 from worker_health_monitor import WorkerHealthMonitor
 from response_cache import ResponseCache
 from performance_tracker import PerformanceTracker          # ML-enhanced, disk-persistent
+from master_failover import MasterState, failover_monitor, should_process_request
 from task_queue import SmartTaskQueue, AgentQueueManager, Priority  # queue system
 
 # ai_router integration — inject shared AgentQueueManager so ai_router's
@@ -101,6 +104,22 @@ class IntelligentRouter:
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.worker_stats: Dict = {}  # lightweight success counters
 
+        # ── Cerebras fallback client (OpenAI-compatible) ─────────────────
+        self.cerebras_client = None
+        self.cerebras_model = "gpt-oss-120b"
+        if CEREBRAS_API_KEY:
+            try:
+                self.cerebras_client = OpenAI(
+                    api_key=CEREBRAS_API_KEY,
+                    base_url="https://api.cerebras.ai/v1",
+                )
+                print("   ✅ Cerebras fallback ready (gpt-oss-120b)")
+            except Exception as e:
+                print(f"   ⚠️  Cerebras init failed: {e}")
+        else:
+            print("   ⚠️  No CEREBRAS_API_KEY — Cerebras fallback disabled")
+        # ────────────────────────────────────────────────────────────────
+
         # Subsystems
         self.planner        = TaskPlanner(groq_api_key)
         self.validator      = AnswerValidator(groq_api_key)
@@ -127,47 +146,74 @@ class IntelligentRouter:
     # ROUTING DECISION
     # -------------------------------------------------------------------------
 
+    def _parse_routing_result(self, raw_content: str) -> dict:
+        """Parse and normalize a routing JSON response from any AI provider."""
+        result = json.loads(raw_content)
+
+        handler     = (result.get("handler") or "worker").lower().strip()
+        worker_type = (result.get("worker_type") or "general").lower().strip()
+        reasoning   = result.get("reasoning") or "AI decision"
+
+        type_aliases = {
+            "code": "coding", "programming": "coding", "development": "coding",
+            "doc": "documentation", "docs": "documentation", "writing": "documentation",
+            "analyze": "analysis", "research": "analysis", "data": "analysis"
+        }
+        worker_type = type_aliases.get(worker_type, worker_type)
+
+        valid_types = {"coding", "documentation", "analysis", "general"}
+        if worker_type not in valid_types:
+            worker_type = "general"
+
+        return {"handler": handler, "worker_type": worker_type, "reasoning": reasoning}
+
     def decide_and_route(self, message: str, files: List[Dict] = None,
                          conversation_history: List[Dict] = None) -> dict:
         """Decide: master answers directly, or route to which worker type?"""
-        if not self.client:
+        if not self.client and not self.cerebras_client:
             return {"handler": "worker", "worker_type": "general", "reasoning": "No AI client"}
 
         print(f"\n🤔 Routing: '{message[:100]}...'")
         prompt = self._build_decision_prompt(message, files, conversation_history)
+        routing_messages = [{"role": "user", "content": prompt}]
 
-        try:
-            response = self.client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=300,
-                temperature=0.2,
-                response_format={"type": "json_object"}
-            )
-            result = json.loads(response.choices[0].message.content)
+        # ── 1. Try Groq (primary) ────────────────────────────────────────
+        if self.client:
+            try:
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=routing_messages,
+                    max_tokens=300,
+                    temperature=0.2,
+                    response_format={"type": "json_object"}
+                )
+                result = self._parse_routing_result(response.choices[0].message.content)
+                print(f"🧠 Decision (Groq): {result['handler'].upper()} / {result['worker_type']}")
+                print(f"   Reason: {result['reasoning']}")
+                return result
+            except Exception as e:
+                print(f"⚠️  Groq routing failed: {e}")
 
-            handler     = (result.get("handler") or "worker").lower().strip()
-            worker_type = (result.get("worker_type") or "general").lower().strip()
-            reasoning   = result.get("reasoning") or "AI decision"
+        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
+        if self.cerebras_client:
+            try:
+                print("   🔄 Trying Cerebras fallback...")
+                response = self.cerebras_client.chat.completions.create(
+                    model=self.cerebras_model,
+                    messages=[{"role": "user", "content": prompt + "\n\nRespond with JSON only."}],
+                    max_tokens=300,
+                    temperature=0.2,
+                )
+                result = self._parse_routing_result(response.choices[0].message.content)
+                print(f"🧠 Decision (Cerebras): {result['handler'].upper()} / {result['worker_type']}")
+                print(f"   Reason: {result['reasoning']}")
+                return result
+            except Exception as e:
+                print(f"⚠️  Cerebras routing failed: {e}")
 
-            type_aliases = {
-                "code": "coding", "programming": "coding", "development": "coding",
-                "doc": "documentation", "docs": "documentation", "writing": "documentation",
-                "analyze": "analysis", "research": "analysis", "data": "analysis"
-            }
-            worker_type = type_aliases.get(worker_type, worker_type)
-
-            valid_types = {"coding", "documentation", "analysis", "general"}
-            if worker_type not in valid_types:
-                worker_type = "general"
-
-            print(f"🧠 Decision: {handler.upper()} / {worker_type}")
-            print(f"   Reason: {reasoning}")
-            return {"handler": handler, "worker_type": worker_type, "reasoning": reasoning}
-
-        except Exception as e:
-            print(f"⚠️  AI decision failed: {e}")
-            return {"handler": "worker", "worker_type": "general", "reasoning": "Fallback"}
+        # ── 3. Keyword fallback (no AI available) ────────────────────────
+        print("⚠️  All AI routing failed — using keyword fallback")
+        return {"handler": "worker", "worker_type": "general", "reasoning": "All AI providers failed"}
 
     def _build_decision_prompt(self, message: str, files, history) -> str:
         file_info    = f"\nFiles: {len(files)} ({', '.join(f.get('filename','').split('.')[-1] for f in files)})" if files else ""
@@ -256,10 +302,11 @@ Respond with JSON:
     def answer_directly(self, message: str, conversation_history: List[Dict] = None,
                          summary_context: str = "") -> str:
         """Answer simple questions directly without workers.
+        Uses Groq (primary) → Cerebras (fallback).
         summary_context is prepended as system-level background so the master
         knows about older conversation clusters even beyond the raw history window.
         """
-        if not self.client:
+        if not self.client and not self.cerebras_client:
             return "I'm offline. Please try again later."
 
         messages = []
@@ -275,16 +322,34 @@ Respond with JSON:
                 messages.append({"role": role, "content": msg['content']})
         messages.append({"role": "user", "content": message})
 
-        try:
-            response = self.client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=messages,
-                max_tokens=800,
-                temperature=0.7
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            return f"I encountered an error: {str(e)[:100]}"
+        # ── 1. Try Groq (primary) ────────────────────────────────────────
+        if self.client:
+            try:
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=messages,
+                    max_tokens=800,
+                    temperature=0.7
+                )
+                return response.choices[0].message.content
+            except Exception as e:
+                print(f"⚠️  Groq answer failed: {e}")
+
+        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
+        if self.cerebras_client:
+            try:
+                print("   🔄 Trying Cerebras fallback for direct answer...")
+                response = self.cerebras_client.chat.completions.create(
+                    model=self.cerebras_model,
+                    messages=messages,
+                    max_tokens=800,
+                    temperature=0.7
+                )
+                return response.choices[0].message.content
+            except Exception as e:
+                print(f"⚠️  Cerebras answer failed: {e}")
+
+        return "I encountered an error with all AI providers. Please try again later."
 
 
 # =============================================================================
@@ -460,10 +525,24 @@ async def lifespan(app: FastAPI):
         _ai_router.set_agent_queue_manager(router.task_queue)
         print("   🔗 ai_router bridged to AgentQueueManager")
     # ────────────────────────────────────────────────────────────────────────
+    # ── Register this master in DB and start failover monitor ────────────────
+    db_register_master(MASTER_ID, "localhost", MASTER_PORT)
+    _master_state = MasterState(MASTER_ID, "localhost", MASTER_PORT)
+    _failover_task = asyncio.create_task(failover_monitor(_master_state))
+    app.state.master_state = _master_state
+    app.state.failover_task = _failover_task
+    # ────────────────────────────────────────────────────────────────────────
     print(f"\n✅ Master ready at http://{MASTER_HOST}:{MASTER_PORT}")
     print("=" * 60 + "\n")
 
     yield
+
+    # Cancel failover monitor on shutdown
+    _failover_task.cancel()
+    try:
+        await _failover_task
+    except asyncio.CancelledError:
+        pass
 
     print("\n🛑 Shutting down...")
     if router and router.tracker:
