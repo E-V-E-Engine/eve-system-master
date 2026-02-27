@@ -1,5 +1,17 @@
-//api/client.js
-const API_BASE = "http://localhost:8000";
+// api/client.js
+//
+// FIXED: API_BASE is read from the VITE_API_URL environment variable so the
+// frontend works in production without a code change.
+//
+// Add to your frontend .env (development):
+//   VITE_API_URL=http://localhost:8000
+//
+// Add to your production .env / hosting dashboard:
+//   VITE_API_URL=https://your-production-api.com
+//
+// Falls back to http://localhost:8000 so nothing breaks if the env var is missing.
+
+const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
 export async function apiFetch(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
@@ -16,7 +28,7 @@ export async function apiFetch(path, options = {}) {
     try {
       const err = await res.json();
       message = err.detail || err.message || message;
-    } catch (_) {}
+    } catch (_) { }
     throw new Error(message);
   }
 

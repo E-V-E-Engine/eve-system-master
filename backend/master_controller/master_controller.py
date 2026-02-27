@@ -1,5 +1,5 @@
 """
-E.V.E. MASTER CONTROLLER v9.5 - "THE ULTIMATE"
+E.V.E. MASTER CONTROLLER v9.6
 - Task Planning: Breaks complex tasks into steps
 - Answer Validation: Checks quality before returning
 - Multi-step Execution: Sequential task handling
@@ -8,12 +8,18 @@ E.V.E. MASTER CONTROLLER v9.5 - "THE ULTIMATE"
 - Health Monitoring: Real-time worker health
 - Task Queue: Async overflow with priority handling
 
-FIXES applied in this version:
-- ResponseCache now wired into /process_message (check before, set after)
-- PerformanceTracker (ML, disk-persistent) replaces PerformanceAnalytics (in-memory)
-- SmartTaskQueue integrated for async worker-busy overflow
-- /diagnostics 'avg_quality' key consistent with AnswerValidator.get_validation_stats()
-- document_parser import path made safe with try/except
+FIXES applied in v9.6:
+- WorkerExecutor now uses httpx.AsyncClient (non-blocking async HTTP calls)
+  Previously used requests.post which blocked the entire event loop for every
+  worker call (10-30s), making all concurrent requests wait.
+- ResponseCache is now USER-SCOPED: user_id included in hash so different
+  users never receive each other's cached responses.
+- DiskFileStorage now auto-cleans files older than FILE_TTL_HOURS (default 24h)
+  on startup, preventing unlimited disk growth.
+- Multi-step context increased from 500 → 2000 chars so step 2+ workers
+  receive enough of the previous result to be useful.
+- INTERNAL_API_KEY missing now logs a loud warning instead of silently
+  leaving the master open to unauthenticated calls.
 """
 import sys, os
 
@@ -36,7 +42,8 @@ from typing import Dict, Optional, List
 import uvicorn
 import asyncio
 import time
-import requests
+import httpx          # async HTTP — replaces blocking requests.post
+import requests       # kept only for non-critical sync paths (registration checks etc.)
 import base64
 import json
 from contextlib import asynccontextmanager
@@ -395,17 +402,22 @@ class FileProcessor:
 
 
 # =============================================================================
-# WORKER EXECUTOR
+# WORKER EXECUTOR  — ASYNC (non-blocking)
 # =============================================================================
 
 class WorkerExecutor:
-    """Calls worker HTTP endpoints and handles timeouts/errors."""
+    """
+    Calls worker HTTP endpoints asynchronously using httpx.
+    FIXED: Previously used requests.post (sync) which blocked FastAPI's event
+    loop for the entire duration of every worker call (10-30s), making every
+    concurrent user request wait in line. Now fully async.
+    """
 
     @staticmethod
-    def execute(worker: Dict, message: str, files: List[Dict] = None,
-                context: str = "", timeout: int = 120) -> tuple:
+    async def execute(worker: Dict, message: str, files: List[Dict] = None,
+                      context: str = "", timeout: int = 120) -> tuple:
         """
-        Call worker /execute endpoint.
+        Async call to worker /execute endpoint.
         Returns: (output_text, success, duration_secs, extra_data_dict)
         """
         url     = f"http://{worker['host']}:{worker['port']}/execute"
@@ -418,7 +430,8 @@ class WorkerExecutor:
         start = time.time()
 
         try:
-            resp     = requests.post(url, json=payload, timeout=timeout)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(url, json=payload)
             duration = time.time() - start
 
             if resp.status_code == 200:
@@ -439,7 +452,7 @@ class WorkerExecutor:
             else:
                 return f"Worker error: HTTP {resp.status_code}", False, time.time() - start, {}
 
-        except requests.Timeout:
+        except httpx.TimeoutException:
             return f"Worker timeout after {timeout}s", False, time.time() - start, {}
         except Exception as e:
             return f"Worker error: {str(e)[:100]}", False, time.time() - start, {}
@@ -453,13 +466,36 @@ router:         Optional[IntelligentRouter] = None
 file_processor  = FileProcessor()
 worker_executor = WorkerExecutor()
 class DiskFileStorage:
-    """Persist generated files to disk so they survive master restarts."""
+    """
+    Persist generated files to disk so they survive master restarts.
+    FIXED: Auto-cleans files older than FILE_TTL_HOURS on startup to prevent
+    unlimited disk growth from accumulated PDFs/DOCXs.
+    """
+
+    FILE_TTL_HOURS = 24  # Delete generated files older than this
 
     def __init__(self, base_dir: str = None):
         if base_dir is None:
             base_dir = os.path.join(_BACKEND, "static", "generated_files")
         self.base_dir = base_dir
         os.makedirs(self.base_dir, exist_ok=True)
+        self._cleanup_old_files()
+
+    def _cleanup_old_files(self):
+        """Delete file directories older than FILE_TTL_HOURS."""
+        try:
+            cutoff = time.time() - (self.FILE_TTL_HOURS * 3600)
+            removed = 0
+            for entry in os.scandir(self.base_dir):
+                if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                    import shutil
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                    removed += 1
+            if removed:
+                print(f"   🧹 DiskFileStorage: removed {removed} expired file(s) "
+                      f"(older than {self.FILE_TTL_HOURS}h)")
+        except Exception as e:
+            print(f"   ⚠️  DiskFileStorage cleanup error: {e}")
 
     def store(self, file_id: str, content_b64: str, filename: str, mime_type: str):
         """Save file content and metadata to disk."""
@@ -518,6 +554,15 @@ async def lifespan(app: FastAPI):
     router = IntelligentRouter(GROQ_API_KEY)
     print(f"🧠 AI: {'Active' if router.client else 'Disabled (no GROQ_API_KEY)'}")
 
+    # ── Security warning if INTERNAL_API_KEY is not configured ──────────────
+    if not INTERNAL_API_KEY:
+        print("\n" + "⚠️ " * 20)
+        print("WARNING: INTERNAL_API_KEY is not set in your .env file!")
+        print("The master controller is accepting requests from ANY caller.")
+        print("Set INTERNAL_API_KEY=<random-secret> in backend/.env to lock it down.")
+        print("⚠️ " * 20 + "\n")
+    # ────────────────────────────────────────────────────────────────────────
+
     # ── Bridge ai_router → AgentQueueManager ────────────────────────────────
     # Any queue_task() call inside ai_router will now also enqueue into the
     # per-capability FIFO queues, keeping both systems in sync.
@@ -559,7 +604,7 @@ async def lifespan(app: FastAPI):
 # APP
 # =============================================================================
 
-app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
+app = FastAPI(title="E.V.E. Master v9.6", version="9.6", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
@@ -625,9 +670,11 @@ async def process_message(
     file_data, file_context = await file_processor.process_uploads(files or [])
 
     # ── CACHE CHECK ──────────────────────────────────────────────────────────
-    # Only check cache for text-only requests (files bypass cache)
+    # Only check cache for text-only requests (files bypass cache).
+    # Cache is USER-SCOPED: user_id is part of the hash so users never
+    # receive each other's cached responses.
     if not file_data and router:
-        cached_response = router.cache.get(message)
+        cached_response = router.cache.get(message, user_id=user_id)
         if cached_response:
             print("💾 Cache HIT — returning cached response")
             store_message(conversation_id, 'assistant', cached_response)
@@ -694,9 +741,10 @@ async def process_message(
     # ─────────────────────────────────────────────────────────────────────────
 
     # ── CACHE STORE ──────────────────────────────────────────────────────────
-    # Cache successful text responses only (not file results, not retries)
+    # Cache successful text responses only (not file results, not retries).
+    # Scoped to user_id so responses are never shared across users.
     if not file_data and response_text and not extra_data.get("file") and router:
-        router.cache.set(message, response_text)
+        router.cache.set(message, response_text, user_id=user_id)
     # ─────────────────────────────────────────────────────────────────────────
 
     assistant_msg_id = store_message(conversation_id, 'assistant', response_text)
@@ -847,7 +895,7 @@ async def execute_single_step(
                 if "duplicate key" not in str(assign_err).lower():
                     print(f"   ⚠️  Task assignment error: {assign_err}")
 
-            response_text, success, duration, extra_data = worker_executor.execute(
+            response_text, success, duration, extra_data = await worker_executor.execute(
                 worker, message, file_data, smart_context
             )
             worker_name = worker['agent_name']
@@ -918,7 +966,7 @@ async def execute_multi_step(
             step_message = (
                 f"Continue from previous step.\n\n"
                 f"Original task: {message}\n\n"
-                f"Previous result:\n{final_response[:500]}...\n\n"
+                f"Previous result:\n{final_response[:2000]}...\n\n"
                 f"Now perform: {step_type}"
             )
 
@@ -935,7 +983,7 @@ async def execute_multi_step(
             if step_extra:
                 final_extra_data = step_extra
 
-        accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:500]}"
+        accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:2000]}"
 
         if not router.planner.should_continue_to_next_step(i, len(steps), step_response):
             print(f"\n⚠️  Halting after step {i + 1} (step indicated failure)")
@@ -1005,7 +1053,7 @@ def list_workers():
             "validation_stats": router.validator.get_validation_stats() if router else {},
             "queue_stats": router.task_queue.get_queue_stats() if router else {},
             "performance_insights": router.tracker.get_system_insights() if router else {},
-            "version": "9.5 - The Ultimate"
+            "version": "9.6"
         }
     except Exception as e:
         return {"error": str(e)}
@@ -1016,7 +1064,7 @@ def health_check():
     """Simple health check."""
     return {
         "status": "ok",
-        "version": "9.5",
+        "version": "9.6",
         "ai_enabled": (router.client is not None) if router else False,
         "features": {
             "task_planning": True,
@@ -1057,7 +1105,7 @@ def get_diagnostics():
             "system_score":    f"{system_score:.1f}/10",
             "system_status":   "excellent" if system_score >= 8.5 else "good" if system_score >= 7 else "degraded",
             "timestamp":       datetime.now().isoformat(),
-            "version":         "9.5 - The Ultimate",
+            "version":         "9.6",
             "worker_health":   health_report,
             "cache":           cache_stats,
             "performance":     perf_insights,
