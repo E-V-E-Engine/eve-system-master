@@ -1,3 +1,4 @@
+import os
 from fastapi import APIRouter, HTTPException, Request, Response, Depends
 from core.database import get_connection
 from core.security import hash_password, verify_password, create_access_token
@@ -8,6 +9,9 @@ from schemas.auth import (
     UserResponse,
     MessageResponse
 )
+
+# Cookie security: set COOKIE_SECURE=true in .env for production (HTTPS)
+_COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -66,7 +70,7 @@ def register(
             key="access_token",
             value=token,
             httponly=True,
-            secure=False,           # False for localhost (HTTP)
+            secure=_COOKIE_SECURE,
             samesite="lax",        
             path="/",
             max_age=60 * 60 * 24    # 24 hours
@@ -143,7 +147,7 @@ def login(
             key="access_token",
             value=token,
             httponly=True,
-            secure=False,           # False for localhost (HTTP)
+            secure=_COOKIE_SECURE,
             samesite="lax",        
             path="/",
             max_age=60 * 60 * 24    # 24 hours

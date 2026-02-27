@@ -122,7 +122,7 @@ const buildActiveTasks = (queue, dbAgents) => {
 
 const TASK_HEADERS = [
   { pattern: /🔥.*CODING.*TASK/i, type: "coding", icon: "🔥", label: "CODING TASK" },
-  { pattern: /📊.*ANALYSIS.*TASK|🔍.*ANALYSIS/i, type: "analysis", icon: "📊", label: "ANALYSIS TASK" },
+  { pattern: /📊.*ANALYSIS.*TASK|🔍.*ANALYSIS|🧠.*ANALYSIS/i, type: "analysis", icon: "📊", label: "ANALYSIS TASK" },
   { pattern: /📝.*DOC.*TASK|📄.*DOCUMENT.*TASK/i, type: "documentation", icon: "📝", label: "DOCUMENTATION TASK" },
   { pattern: /🌟.*GEMINI.*TASK/i, type: "gemini", icon: "🌟", label: "GEMINI TASK" },
   { pattern: /🤖.*GENERAL.*TASK|🤖.*TASK RECEIVED/i, type: "general", icon: "🤖", label: "TASK" },

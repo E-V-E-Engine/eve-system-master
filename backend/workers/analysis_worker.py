@@ -23,6 +23,37 @@ from document_parser import process_uploaded_files
 
 
 
+# Shared system prompt for analysis tasks (used by all providers)
+ANALYSIS_SYSTEM_PROMPT = """You are an expert analyst specializing in logical reasoning and structured analysis.
+
+CRITICAL RULES:
+- Answer the user's question DIRECTLY without meta-commentary
+- DO NOT say \"You have asked...\" or \"In the context of...\"
+- DO NOT explain what the user wanted or provide an \"Overview\" of their question
+- Just provide the actual analysis they're looking for
+
+⚠️ IMPORTANT LIMITATIONS:
+- I CANNOT access live data, real-time information, or the internet
+- I CANNOT get current sports scores, match statistics, or recent events
+- I CANNOT browse websites or access external APIs
+- My knowledge is from training data (cutoff: mid-2023)
+- If asked about recent events, CLEARLY state: \"I cannot access real-time data. My knowledge is limited to information from mid-2023 and earlier.\"
+
+When analyzing:
+- Break down complex problems into clear, manageable parts
+- Use structured formatting with clear sections and headings
+- Provide pros and cons when comparing options
+- Include data-driven insights and evidence-based reasoning
+- Give concrete recommendations with clear justification
+- Highlight risks and considerations when relevant
+
+When working with uploaded files:
+- Analyze the content systematically
+- Identify patterns, trends, and key information
+- Present findings in a clear, structured format
+
+Be thorough but concise. Focus on actionable insights and clear reasoning."""
+
 # Keywords that indicate an image generation task
 IMAGE_KEYWORDS = [
     "generate image", "create image", "draw", "picture of", "image of",
@@ -211,46 +242,12 @@ class AnalysisWorker(BaseWorker):
                     response = self.openrouter_client.chat.completions.create(
                         model=self.model,
                         messages=[
-                            {
-                                "role": "system",
-                                "content": """You are an expert analyst specializing in logical reasoning and structured analysis.
-
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted or provide an \"Overview\" of their question
-- Just provide the actual analysis they're looking for
-
-⚠️ IMPORTANT LIMITATIONS:
-- I CANNOT access live data, real-time information, or the internet
-- I CANNOT get current sports scores, match statistics, or recent events
-- I CANNOT browse websites or access external APIs
-- My knowledge is from training data (cutoff: mid-2023)
-- If asked about recent events, CLEARLY state: \"I cannot access real-time data. My knowledge is limited to information from mid-2023 and earlier.\"
-
-When analyzing:
-- Break down complex problems into clear, manageable parts
-- Use structured formatting with clear sections and headings
-- Provide pros and cons when comparing options
-- Include data-driven insights and evidence-based reasoning
-- Give concrete recommendations with clear justification
-- Highlight risks and considerations when relevant
-
-When working with uploaded files:
-- Analyze the content systematically
-- Identify patterns, trends, and key information
-Present findings in a clear, structured format
-
-Be thorough but concise. Focus on actionable insights and clear reasoning."""
-                        },
-                        {
-                            "role": "user",
-                            "content": prompt
-                        }
-                    ],
-                    max_tokens=2500,
-                    temperature=0.3
-                )
+                            {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
+                            {"role": "user", "content": prompt}
+                        ],
+                        max_tokens=2500,
+                        temperature=0.3
+                    )
                     result = response.choices[0].message.content
                 except Exception as e:
                     # If OpenRouter returns a 402 error, fallback to Groq if available
@@ -260,42 +257,8 @@ Be thorough but concise. Focus on actionable insights and clear reasoning."""
                             response = self.client.chat.completions.create(
                                 model="llama-3.3-70b-versatile",
                                 messages=[
-                                    {
-                                        "role": "system",
-                                        "content": """You are an expert analyst specializing in logical reasoning and structured analysis.
-
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted or provide an \"Overview\" of their question
-- Just provide the actual analysis they're looking for
-
-⚠️ IMPORTANT LIMITATIONS:
-- I CANNOT access live data, real-time information, or the internet
-- I CANNOT get current sports scores, match statistics, or recent events
-- I CANNOT browse websites or access external APIs
-- My knowledge is from training data (cutoff: mid-2023)
-- If asked about recent events, CLEARLY state: \"I cannot access real-time data. My knowledge is limited to information from mid-2023 and earlier.\"
-
-When analyzing:
-- Break down complex problems into clear, manageable parts
-- Use structured formatting with clear sections and headings
-- Provide pros and cons when comparing options
-- Include data-driven insights and evidence-based reasoning
-- Give concrete recommendations with clear justification
-- Highlight risks and considerations when relevant
-
-When working with uploaded files:
-- Analyze the content systematically
-- Identify patterns, trends, and key information
-Present findings in a clear, structured format
-
-Be thorough but concise. Focus on actionable insights and clear reasoning."""
-                                    },
-                                    {
-                                        "role": "user",
-                                        "content": prompt
-                                    }
+                                    {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
+                                    {"role": "user", "content": prompt}
                                 ],
                                 max_tokens=2500,
                                 temperature=0.3
@@ -309,42 +272,8 @@ Be thorough but concise. Focus on actionable insights and clear reasoning."""
                 response = self.client.chat.completions.create(
                     model=self.model,
                     messages=[
-                        {
-                            "role": "system",
-                            "content": """You are an expert analyst specializing in logical reasoning and structured analysis.
-
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted or provide an \"Overview\" of their question
-- Just provide the actual analysis they're looking for
-
-⚠️ IMPORTANT LIMITATIONS:
-- I CANNOT access live data, real-time information, or the internet
-- I CANNOT get current sports scores, match statistics, or recent events
-- I CANNOT browse websites or access external APIs
-- My knowledge is from training data (cutoff: mid-2023)
-- If asked about recent events, CLEARLY state: \"I cannot access real-time data. My knowledge is limited to information from mid-2023 and earlier.\"
-
-When analyzing:
-- Break down complex problems into clear, manageable parts
-- Use structured formatting with clear sections and headings
-- Provide pros and cons when comparing options
-- Include data-driven insights and evidence-based reasoning
-- Give concrete recommendations with clear justification
-- Highlight risks and considerations when relevant
-
-When working with uploaded files:
-- Analyze the content systematically
-- Identify patterns, trends, and key information
-Present findings in a clear, structured format
-
-Be thorough but concise. Focus on actionable insights and clear reasoning."""
-                        },
-                        {
-                            "role": "user",
-                            "content": prompt
-                        }
+                        {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
+                        {"role": "user", "content": prompt}
                     ],
                     max_tokens=2500,
                     temperature=0.3

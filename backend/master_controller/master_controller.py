@@ -563,7 +563,7 @@ app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000", "*"],
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://localhost:8000"],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -842,8 +842,10 @@ async def execute_single_step(
         if worker:
             try:
                 assign_task_to_agent(task_id, worker['agent_id'], order=attempt + 1)
-            except Exception:
-                pass  # PK conflict on retry — non-fatal
+            except Exception as assign_err:
+                # PK conflict on retry is expected — but log unexpected errors
+                if "duplicate key" not in str(assign_err).lower():
+                    print(f"   ⚠️  Task assignment error: {assign_err}")
 
             response_text, success, duration, extra_data = worker_executor.execute(
                 worker, message, file_data, smart_context

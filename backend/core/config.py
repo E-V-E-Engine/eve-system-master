@@ -20,7 +20,10 @@ sys.stdout.reconfigure(encoding='utf-8')
 
 
 
-SECRET_KEY = os.getenv("SECRET_KEY", "ORCHESTRATION2026")
+SECRET_KEY = os.getenv("SECRET_KEY", "")
+if not SECRET_KEY:
+    print("\n⚠️  WARNING: SECRET_KEY not set in .env — using insecure default for development only!")
+    SECRET_KEY = "DEVELOPMENT_ONLY_KEY_CHANGE_ME"
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
@@ -96,39 +99,8 @@ REFERENCE_KEYWORDS = [
 # WORKER SPECIALIZATIONS - YOUR REAL WORKERS
 # =============================================================================
 
-WORKER_SPECIALIZATIONS = {
-    # Worker-3: Coding (Python, JavaScript, debugging)
-    "coding": [
-        "python", "javascript", "java", "code", "function", 
-        "debug", "programming", "algorithm", "api", "class",
-        "write code", "implement", "develop", "script", "bug",
-        "fix code", "refactor", "test", "unit test", "error",
-        "c++", "rust", "go", "typescript", "react", "node",
-        "html", "css", "sql", "database", "backend", "frontend"
-    ],
-    
-    # Worker-2: Documentation (Reports, guides, technical writing)
-    "documentation": [
-        "write document", "documentation", "report", "guide",
-        "manual", "readme", "api docs", "technical writing",
-        "user guide", "tutorial", "instructions", "specification",
-        "how to", "explain how", "document this", "create docs",
-        "write about", "describe", "summarize", "outline",
-        "proposal", "whitepaper", "requirements", "overview",
-        "help text", "release notes", "changelog", "wiki"
-    ],
-    
-    # Worker-1: Image Generation (DALL-E, Stable Diffusion, etc.)
-    "image_generation": [
-        "generate image", "create image", "draw", "picture",
-        "illustration", "graphic", "design", "logo", "icon",
-        "visualize", "diagram", "chart", "infographic",
-        "generate photo", "create artwork", "render", "3d model",
-        "dalle", "stable diffusion", "midjourney", "image of",
-        "show me", "make a picture", "visual", "sketch",
-        "banner", "poster", "thumbnail", "avatar", "mockup"
-    ]
-}
+# Note: AI-based routing is used instead of keyword matching.
+# Worker types: coding, documentation, analysis, general, image_generation
 
 # =============================================================================
 # FEATURE FLAGS
@@ -177,44 +149,18 @@ LOG_FORMAT = "%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 # =============================================================================
 
 print("\n" + "="*60)
-print("✅ CONFIGURATION LOADED - PRODUCTION READY")
+print("✅ CONFIGURATION LOADED")
 print("="*60)
-print(f"Master ID: {MASTER_ID}")
-print(f"AI Provider: {AI_PROVIDER}")
-print(f"AI Model: {MASTER_AI_MODEL} 🧠")
-print(f"Database: {DB_TYPE}")
+print(f"Master: {MASTER_ID}  |  AI: {AI_PROVIDER}/{MASTER_AI_MODEL}  |  DB: {DB_TYPE}")
 
 if DB_TYPE == "postgresql":
-    print(f"\nPostgreSQL Configuration:")
-    print(f"   Host: {DB_CONFIG.get('host', 'Not configured')}")
-    print(f"   Port: {DB_CONFIG.get('port', 'Not configured')}")
-    print(f"   Database: {DB_CONFIG.get('database', 'Not configured')}")
-    print(f"   SSL: {DB_CONFIG.get('sslmode', 'Not configured')}")
+    host = DB_CONFIG.get('host', 'N/A')
+    port = DB_CONFIG.get('port', 'N/A')
+    db = DB_CONFIG.get('database', 'N/A')
+    print(f"PostgreSQL: {host}:{port}/{db} (SSL: {DB_CONFIG.get('sslmode', 'N/A')})")
 
 if not GROQ_API_KEY:
-    print("\n⚠️  WARNING: No Groq API key!")
-    print("   Set GROQ_API_KEY in .env")
-    print("   Get key from: https://console.groq.com/")
+    print("⚠️  WARNING: No GROQ_API_KEY — set in .env")
 else:
-    print(f"\n✅ Groq API key configured")
-
-print("\n🎯 Worker Configuration (Your Real Workers):")
-print("   Worker-1: Image Generation (DALL-E, Stable Diffusion)")
-print("   Worker-2: Documentation (Reports, guides, writing)")
-print("   Worker-3: Coding (Python, JavaScript, debugging)")
-
-print("\n⚙️  Routing Strategy:")
-print("   ✅ ALWAYS route to best worker for task type")
-print("   ✅ Best worker multithreads (handles multiple tasks)")
-print("   ✅ Ensures highest quality results")
-print("   ✅ Learns from performance history")
-
-print("\n💾 Database Storage:")
-print("   ✅ All user questions stored")
-print("   ✅ All AI responses stored")
-print("   ✅ Conversation continuity tracked")
-print("   ✅ Worker performance metrics logged")
-print("   ✅ Context automatically detected")
-
-print("\n💡 Using groq/compound for maximum intelligence!")
+    print("✅ Groq API key configured")
 print("="*60 + "\n")

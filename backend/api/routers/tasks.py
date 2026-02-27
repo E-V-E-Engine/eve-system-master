@@ -111,6 +111,7 @@ async def send_message(
     files: List[UploadFile] = File(default=[]),
     current_user: dict = Depends(get_current_user),
 ):
+    global _master_confirmed
     user_id = str(current_user["user_id"])
 
     if not conversation_id:

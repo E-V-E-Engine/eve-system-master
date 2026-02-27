@@ -171,7 +171,7 @@ def _start_eve_system():
         if os.path.exists(SUBPROCESS_LOG_FILE):
             try:
                 os.remove(SUBPROCESS_LOG_FILE)
-            except:
+            except OSError:
                 pass
         
         # Pass UTF-8 mode so emoji in print() don't crash workers on Windows

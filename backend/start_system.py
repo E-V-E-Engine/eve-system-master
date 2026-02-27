@@ -48,7 +48,9 @@ def _forward_output(proc, label: str):
     uvicorn --reload (where the pipe to main.py breaks) the log file
     keeps growing and the /logfile endpoint serves fresh data."""
     prefix = f"[{label}] "
+    log_fh = None
     try:
+        log_fh = open(_ACTIVE_LOG_FILE, "a", encoding="utf-8", errors="replace")
         for raw in proc.stdout:
             line = raw.rstrip("\n\r")
             out = prefix + line
@@ -56,14 +58,20 @@ def _forward_output(proc, label: str):
                 print(out, flush=True)
             except Exception:
                 pass
-            # Always write to the shared log file
+            # Write to the shared log file (handle kept open for performance)
             try:
-                with open(_ACTIVE_LOG_FILE, "a", encoding="utf-8", errors="replace") as f:
-                    f.write(out + "\n")
+                log_fh.write(out + "\n")
+                log_fh.flush()
             except Exception:
                 pass
     except Exception:
         pass
+    finally:
+        if log_fh:
+            try:
+                log_fh.close()
+            except Exception:
+                pass
 
 # ─────────────────────────────────────────────────────────────
 # ALWAYS LOAD ROOT .env (single source of truth)
@@ -168,11 +176,14 @@ for mid, mport in MASTERS:
 # Keep reference to primary for shutdown
 master_process = master_processes[0][2]
 
-threading.Thread(
-    target=_forward_output,
-    args=(master_process, "MASTER"),
-    daemon=True,
-).start()
+# Forward stdout from ALL masters (not just primary) so standby logs are visible
+for mid, mport, proc in master_processes:
+    label = mid.upper().replace("-", "_")
+    threading.Thread(
+        target=_forward_output,
+        args=(proc, label),
+        daemon=True,
+    ).start()
 
 
 # ─────────────────────────────────────────────────────────────

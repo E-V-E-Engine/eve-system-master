@@ -43,6 +43,7 @@ def _get_pool() -> ThreadedConnectionPool:
             minconn=2,
             maxconn=20,          # keep well under Aiven's limit
             cursor_factory=RealDictCursor,
+            connect_timeout=10,  # fail fast instead of waiting for OS TCP timeout
             **db_config
         )
     return _pool
@@ -264,10 +265,7 @@ def init_database():
                 cursor.execute(f"ALTER TABLE context_data ADD COLUMN {col} {definition}")
                 print(f"   ↳ migrated context_data.{col}")
 
-        # Also allow task_id to be NULL for direct-store summaries
-        cursor.execute("""
-        ALTER TABLE context_data ALTER COLUMN task_id DROP NOT NULL
-        """) if False else None   # psql has no "DROP NOT NULL IF SET" — safe to skip; column is already nullable
+        # task_id is already nullable from the CREATE TABLE above
         print("   ✓ context_data")
 
         # 9. Performance_Metrics
