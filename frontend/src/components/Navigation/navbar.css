@@ -91,6 +91,21 @@
   transform: translateY(-2px);
 }
 
+/* ── Kill Switch Button ─────────────────────────────────────────────── */
+.kill-switch-btn {
+  color: #ff4d4d;
+  background: rgba(255, 77, 77, 0.1);
+  padding: 10px; /* Make it more square */
+  border-radius: 12px;
+}
+
+.kill-switch-btn:hover {
+  color: white;
+  background: rgba(255, 77, 77, 0.8);
+  box-shadow: 0 0 15px rgba(255, 77, 77, 0.6);
+  transform: translateY(-2px);
+}
+
 /* ── Avatar helpers ─────────────────────────────────────────────────── */
 .nav-avatar-img {
   border: 1.5px solid rgba(255, 20, 165, 0.4);

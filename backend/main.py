@@ -12,7 +12,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from pathlib import Path
-from api.routers import auth, tasks, feedback, forgot_password, verify_email, profile, logs
+from api.routers import auth, tasks, feedback, forgot_password, verify_email, profile, logs, system
 from core.console_capture import setup_console_capture
 
 # Setup console capture to make logs available via API
@@ -101,6 +101,7 @@ app.include_router(forgot_password.router)
 app.include_router(verify_email.router)
 app.include_router(profile.router)
 app.include_router(logs.router)
+app.include_router(system.router)
 
 # Set subprocess logger for logs router
 logs.set_subprocess_logger(get_subprocess_logs)
