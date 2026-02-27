@@ -45,22 +45,22 @@ class AnalysisWorker(BaseWorker):
             port=5003
         )
         
-        # Use Ollama Cloud qwen3-next as primary, Groq as fallback
+        # Use Ollama Cloud qwen3-next:80b-cloud as primary, Groq as fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
-        self.ollama_model = "qwen3-next"
+        self.ollama_model = "qwen3-next:80b-cloud"
         self.ollama_client = None
         try:
-            from ollama import Client
-            # Connect to Ollama Cloud instead of localhost
-            self.ollama_client = Client(host='https://ollama.com')
-            print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
-            print(f"   🌐 Connected to: https://ollama.com")
+            from ollama import Client as _OllamaClient
+            if self.ollama_api_key:
+                self.ollama_client = _OllamaClient(timeout=60)
+                print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
+                print(f"   🔑 OLLAMA_API_KEY configured")
+            else:
+                print("⚠️  No OLLAMA_API_KEY found. Ollama Cloud disabled.")
         except ImportError:
-            self.ollama_client = None
-            print("⚠️  Ollama Python package not installed. Ollama Cloud will not be available.")
+            print("⚠️  Ollama Python package not installed. Run: pip install ollama")
         except Exception as e:
-            self.ollama_client = None
-            print(f"⚠️  Ollama Cloud connection failed: {e}")
+            print(f"⚠️  Ollama Cloud init failed: {e}")
 
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
@@ -98,59 +98,7 @@ class AnalysisWorker(BaseWorker):
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
     
-    def process_uploaded_files(self, files: list) -> str:
-        """Process uploaded files and extract data for analysis"""
-        if not files:
-            return ""
-        
-        processed_content = "\n\n📎 **Uploaded Files for Analysis:**\n\n"
-        
-        for file in files:
-            filename = file.get("filename", "unknown")
-            content_base64 = file.get("content", "")
-            mime_type = file.get("mime_type", "unknown")
-            
-            print(f"   📄 Processing file: {filename} ({mime_type})")
-            
-            try:
-                # Decode base64 content
-                content_bytes = base64.b64decode(content_base64)
-                
-                # Try to decode as text
-                content_text = content_bytes.decode('utf-8', errors='ignore')
-                
-                # Detect data file types
-                if filename.endswith(('.csv', '.json', '.txt', '.log', '.data', '.tsv')):
-                    # Data file for analysis
-                    processed_content += f"### File: {filename} (Data file)\n```\n{content_text}\n```\n\n"
-                    print(f"      ✅ Extracted {len(content_text)} characters of data")
-                
-                elif filename.endswith(('.xlsx', '.xls')):
-                    # Excel file (would need pandas to read properly)
-                    processed_content += f"### File: {filename}\n*Excel file detected - {len(content_bytes)} bytes*\n" \
-                                       f"*Note: Full Excel analysis requires additional libraries*\n\n"
-                    print(f"      ⚠️ Excel file detected - basic info only")
-                
-                elif filename.endswith(('.pdf')):
-                    # PDF (would need PDF parser)
-                    processed_content += f"### File: {filename}\n*PDF file detected - {len(content_bytes)} bytes*\n" \
-                                       f"*Note: Full PDF analysis requires additional libraries*\n\n"
-                    print(f"      ⚠️ PDF detected - basic info only")
-                
-                else:
-                    # Try as text
-                    if len(content_text) > 0 and len(content_text) < 50000:
-                        processed_content += f"### File: {filename}\n```\n{content_text}\n```\n\n"
-                        print(f"      ✅ Extracted {len(content_text)} characters")
-                    else:
-                        processed_content += f"### File: {filename}\n*Binary file - {len(content_bytes)} bytes*\n\n"
-                        print(f"      ℹ️ Binary file - {len(content_bytes)} bytes")
-                    
-            except Exception as e:
-                processed_content += f"### File: {filename}\n*Error processing file: {str(e)}*\n\n"
-                print(f"      ❌ Error processing: {e}")
-        
-        return processed_content
+    
     
     async def execute_task(self, prompt: str, files: list = None):
         """Execute task - routes to analysis or image generation"""
@@ -231,13 +179,33 @@ class AnalysisWorker(BaseWorker):
             }
     
     async def execute_analysis_task(self, prompt: str):
-        """Execute analysis/reasoning task using Groq"""
+        """Execute analysis/reasoning task — Ollama Cloud primary, Groq fallback"""
         print(f"\n{'='*60}")
         print(f"🧠 ANALYSIS TASK RECEIVED")
         print(f"{'='*60}")
         print(f"Prompt: {prompt[:200]}...")
         start_time = time.time()
         try:
+            # 1. Try Ollama Cloud (primary)
+            if self.ollama_client:
+                try:
+                    response = self.ollama_client.chat(
+                        model=self.ollama_model,
+                        messages=[{"role": "user", "content": prompt}]
+                    )
+                    result = response.message.content
+                    execution_time = time.time() - start_time
+                    print(f"✅ Analysis completed with Ollama Cloud in {execution_time:.2f}s")
+                    return {
+                        "result": result,
+                        "success": True,
+                        "execution_time": execution_time,
+                        "task_type": "analysis"
+                    }
+                except Exception as ollama_err:
+                    print(f"⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+
+            # 2. Fallback to OpenRouter/Groq
             if self.api_provider == "openrouter":
                 try:
                     response = self.openrouter_client.chat.completions.create(

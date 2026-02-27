@@ -21,7 +21,7 @@ from typing import Optional, List, Dict
 from threading import Thread
 
 
-load_dotenv()
+
 
 class BaseWorker:
     def __init__(self, worker_id, specialization, port):
@@ -29,10 +29,14 @@ class BaseWorker:
         self.specialization = specialization
         self.port = port
         self.master_host = os.getenv("MASTER_HOST", "localhost")
-        self.master_port = os.getenv("MASTER_PORT", "8000")
+        self.master_port = os.getenv("MASTER_PORT", "8001")
         self.master_url = f"http://{self.master_host}:{self.master_port}"
         self.is_running = False
         self.agent_id = None  # Will be set after registration
+        
+        # Internal auth key for master communication
+        self._internal_key = os.getenv("INTERNAL_API_KEY", "")
+        self._internal_headers = {"X-Internal-Key": self._internal_key} if self._internal_key else {}
         
         # Create FastAPI app
         self.app = FastAPI(title=f"E.V.E. Worker - {worker_id}")
@@ -50,6 +54,7 @@ class BaseWorker:
             memory = psutil.virtual_memory()
             memory_percent = memory.percent
             
+
             return {
                 "cpu": round(cpu_percent, 2),
                 "memory": round(memory_percent, 2)
@@ -98,7 +103,7 @@ class BaseWorker:
                 hw_stats = self.get_hardware_stats()
                 
                 response = requests.post(
-                    f"{self.master_url}/register_agent",  # NEW: Uses AI_Agents registry
+                    f"{self.master_url}/register_agent",
                     json={
                         "agent_name": self.worker_id,
                         "capability": self.specialization,
@@ -106,7 +111,8 @@ class BaseWorker:
                         "port": self.port,
                         "hardware_stats": hw_stats
                     },
-                    timeout=30  # Increased from 10s to 30s
+                    headers=self._internal_headers,
+                    timeout=30
                 )
                 
                 if response.status_code == 200:
@@ -139,13 +145,14 @@ class BaseWorker:
                 hw_stats = self.get_hardware_stats()
                 
                 response = requests.post(
-                    f"{self.master_url}/agent_heartbeat",  # NEW: Updated endpoint
+                    f"{self.master_url}/agent_heartbeat",
                     json={
                         "agent_name": self.worker_id,
-                        "status": "idle",  # Workers report their own status
+                        "status": "idle",
                         "hardware_stats": hw_stats
                     },
-                    timeout=30  # Increased from 15s to 30s
+                    headers=self._internal_headers,
+                    timeout=30
                 )
                 
                 if response.status_code == 200:

@@ -131,9 +131,9 @@ def make_popen_kwargs():
 
 
 # ─────────────────────────────────────────────────────────────
-# START MASTER
+# START MASTERS (primary + standby)
 # ─────────────────────────────────────────────────────────────
-print("\n1 Starting Master Controller...")
+print("\n1️⃣  Starting Master Controllers...")
 
 master_script = ROOT_DIR / "master_controller" / "master_controller.py"
 
@@ -141,15 +141,32 @@ if not master_script.exists():
     print(f"Missing: {master_script}")
     sys.exit(1)
 
-master_log = open_log("master")
-master_process = subprocess.Popen(
-    [sys.executable, str(master_script)],
-    cwd=str(master_script.parent),
-    env=ENV,
-    **make_popen_kwargs(),
-)
+# Define masters to launch: (id, port)
+MASTERS = [
+    ("master-1", master_port),       # primary on configured port (default 8001)
+    ("master-2", master_port + 1),   # standby on next port       (default 8002)
+]
 
-print(f"   Master PID: {master_process.pid}")
+master_processes = []
+
+for mid, mport in MASTERS:
+    # Each master gets its own identity via env vars
+    master_env = ENV.copy()
+    master_env["MASTER_ID"]   = mid
+    master_env["MASTER_PORT"] = str(mport)
+
+    p = subprocess.Popen(
+        [sys.executable, str(master_script)],
+        cwd=str(master_script.parent),
+        env=master_env,
+        **make_popen_kwargs(),
+    )
+    master_processes.append((mid, mport, p))
+    print(f"   {mid} PID: {p.pid}  (port {mport})")
+    time.sleep(2)
+
+# Keep reference to primary for shutdown
+master_process = master_processes[0][2]
 
 threading.Thread(
     target=_forward_output,
@@ -159,7 +176,7 @@ threading.Thread(
 
 
 # ─────────────────────────────────────────────────────────────
-# wait for health
+# wait for health on all masters
 # ─────────────────────────────────────────────────────────────
 def wait_for_master(host, port, timeout=60):
 
@@ -175,7 +192,7 @@ def wait_for_master(host, port, timeout=60):
                 if r.json().get("status") == "ok":
                     print(f"\n   ✅ Master healthy ({int(time.time()-start)}s)")
                     return True
-        except:
+        except Exception:
             pass
 
         print(f"   Waiting... {int(time.time()-start)}s", end="\r")
@@ -185,9 +202,10 @@ def wait_for_master(host, port, timeout=60):
     return False
 
 
-if not wait_for_master(master_host, master_port):
-    master_process.terminate()
-    sys.exit(1)
+for mid, mport, proc in master_processes:
+    print(f"\n   Waiting for {mid} on port {mport}...")
+    if not wait_for_master("localhost", mport, timeout=45):
+        print(f"   ⚠️  {mid} did not start in time — continuing anyway")
 
 time.sleep(3)
 
@@ -245,14 +263,18 @@ print("\n" + "=" * 70)
 print("✅ E.V.E. SYSTEM RUNNING")
 print("=" * 70)
 
-print(f"\nMaster : http://localhost:{master_port}")
-print(f"Health : http://localhost:{master_port}/health")
-print(f"Workers: http://localhost:{master_port}/list_workers")
+for mid, mport, proc in master_processes:
+    role = "ACTIVE" if mid == "master-1" else "STANDBY"
+    print(f"\n{mid} ({role}): http://localhost:{mport}")
+    print(f"   Health: http://localhost:{mport}/health")
+
+print(f"\nWorkers: http://localhost:{master_port}/list_workers")
 
 print("\nBackend : http://localhost:8000")
 print("Frontend: http://localhost:5173")
 
-print("\nPress Ctrl+C to stop")
+print("\n🛡️  Failover: If master-1 dies, master-2 auto-promotes to ACTIVE")
+print("Press Ctrl+C to stop")
 
 # ─────────────────────────────────────────────────────────────
 # shutdown
@@ -264,7 +286,9 @@ except KeyboardInterrupt:
 
     print("\nStopping services...")
 
-    master_process.terminate()
+    for mid, mport, proc in master_processes:
+        proc.terminate()
+        print(f"   Stopped {mid}")
 
     for p in worker_processes:
         p.terminate()

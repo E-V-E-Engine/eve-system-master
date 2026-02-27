@@ -186,7 +186,7 @@ def parse_task_type_response(response_text: str) -> tuple:
                 conf_str = ''.join(c for c in conf_str if c.isdigit() or c == '.')
                 confidence = float(conf_str)
                 confidence = max(0.0, min(1.0, confidence))
-            except:
+            except (ValueError, TypeError):
                 confidence = 0.7
                 
         elif line.startswith("REASONING:"):

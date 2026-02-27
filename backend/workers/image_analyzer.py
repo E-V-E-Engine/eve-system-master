@@ -14,13 +14,13 @@ import google.generativeai as genai
 
 
 # Use Ollama Cloud Llava 34B as primary, Gemini as fallback
-self_ollama_model = "llava:34b-cloud"
-self_ollama_api_key = os.getenv("OLLAMA_API_KEY")
-self_ollama_chat = None
+_ollama_model = "llava:34b-cloud"
+_ollama_api_key = os.getenv("OLLAMA_API_KEY")
+_ollama_chat = None
 try:
     import ollama
-    self_ollama_chat = ollama.chat
-    print(f"✅ Ollama Cloud API initialized (model: {self_ollama_model})")
+    _ollama_chat = ollama.chat
+    print(f"✅ Ollama Cloud API initialized (model: {_ollama_model})")
     print(f"   ⚡ Using Ollama Llava 34B as primary for vision tasks")
 except Exception as e:
     print(f"⚠️ Ollama Cloud init failed: {e}")
@@ -90,7 +90,7 @@ def parse_gemini_response(response_text: str) -> Dict:
             try:
                 conf_str = line.split(":", 1)[1].strip()
                 result["confidence"] = float(conf_str)
-            except:
+            except (ValueError, TypeError):
                 result["confidence"] = 0.5
                 
         elif line.startswith("DESCRIPTION:"):

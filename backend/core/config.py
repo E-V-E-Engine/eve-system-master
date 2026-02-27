@@ -24,13 +24,17 @@ SECRET_KEY = os.getenv("SECRET_KEY", "ORCHESTRATION2026")
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24  # 24 hours
 
+# Internal API key for master ↔ backend ↔ worker communication
+# If set, all internal HTTP calls must include X-Internal-Key header
+INTERNAL_API_KEY = os.getenv("INTERNAL_API_KEY", "")
+
 
 # =============================================================================
 # MASTER CONTROLLER SETTINGS
 # =============================================================================
 
 MASTER_HOST = "0.0.0.0"
-MASTER_PORT = 8001
+MASTER_PORT = int(os.getenv("MASTER_PORT", 8001))
 MASTER_ID = os.getenv("MASTER_ID", "master-1")
 
 MASTER_HEARTBEAT_INTERVAL = 3
@@ -45,6 +49,7 @@ HEALTH_CHECK_INTERVAL = 5
 
 AI_PROVIDER = "groq"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "")
 MASTER_AI_MODEL = "groq/compound"  # Best for intelligent routing
 
 AI_MAX_TOKENS = 1000
