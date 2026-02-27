@@ -144,6 +144,27 @@ export default function Navbar() {
           Dashboard
         </Link>
 
+        {user.email === "ignite.techteam33@gmail.com" && (
+          <>
+            <Link
+              to="/master"
+              className={`nav-link ${active === "/master" ? "active" : ""}`}
+              onClick={() => setMenuOpen(false)}
+            >
+              Master
+            </Link>
+
+            <Link
+              to="/agents"
+              className={`nav-link ${active.includes("/agent") ? "active" : ""}`}
+              onClick={() => setMenuOpen(false)}
+              title="Agent Terminals"
+            >
+              Agents
+            </Link>
+          </>
+        )}
+
         <div className="user-dropdown" ref={userMenuRef}>
           <button
             type="button"

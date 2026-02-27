@@ -50,27 +50,13 @@ class BaseWorker:
             memory = psutil.virtual_memory()
             memory_percent = memory.percent
             
-            # Temperature (if available)
-            temperature = 0.0
-            try:
-                temps = psutil.sensors_temperatures()
-                if temps:
-                    # Get first available temperature sensor
-                    for name, entries in temps.items():
-                        if entries:
-                            temperature = entries[0].current
-                            break
-            except:
-                temperature = 0.0
-            
             return {
                 "cpu": round(cpu_percent, 2),
-                "memory": round(memory_percent, 2),
-                "temperature": round(temperature, 2)
+                "memory": round(memory_percent, 2)
             }
         except Exception as e:
             print(f"⚠️  Hardware stats error: {e}")
-            return {"cpu": 0.0, "memory": 0.0, "temperature": 0.0}
+            return {"cpu": 0.0, "memory": 0.0}
     
     def register_routes(self):
         """Register FastAPI routes with FILE SUPPORT"""
@@ -127,7 +113,7 @@ class BaseWorker:
                     data = response.json()
                     self.agent_id = data.get('agent_id')
                     print(f"✅ Registered successfully! Agent ID: {self.agent_id}")
-                    print(f"   CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}% | Temp: {hw_stats['temperature']}°C")
+                    print(f"   CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}%")
                     return True
                 else:
                     print(f"⚠️ Registration attempt {attempt}/{max_retries} failed: HTTP {response.status_code}")
@@ -163,7 +149,7 @@ class BaseWorker:
                 )
                 
                 if response.status_code == 200:
-                    print(f"💓 Heartbeat | CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}% | Temp: {hw_stats['temperature']}°C")
+                    print(f"💓 Heartbeat | CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}%")
                 else:
                     print(f"⚠️  Heartbeat warning: {response.status_code}")
                     

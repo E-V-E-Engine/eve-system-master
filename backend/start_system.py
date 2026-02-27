@@ -4,6 +4,7 @@ Run: python start_system.py
 """
 
 import subprocess
+import threading
 import time
 import sys
 import os
@@ -19,6 +20,52 @@ if hasattr(sys.stderr, 'reconfigure'):
     sys.stderr.reconfigure(encoding='utf-8', errors='replace')
 
 # ─────────────────────────────────────────────────────────────
+# PIPE MODE — when launched by main.py, LOG_FILE env var is set.
+# In this mode we must NOT use CREATE_NEW_CONSOLE; instead we
+# pipe every child's stdout back through our own stdout so main.py
+# can read it and serve it to the frontend.
+# ─────────────────────────────────────────────────────────────
+_LOG_FILE = os.environ.get("LOG_FILE", "")
+_PIPE_MODE = bool(_LOG_FILE)   # True when spawned by main.py
+
+# When running standalone the shared log file lives next to this script
+_STANDALONE_LOG_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "subprocess_output.log")
+
+# Always write worker output to the shared log so the frontend can read it
+_ACTIVE_LOG_FILE = _LOG_FILE if _PIPE_MODE else _STANDALONE_LOG_FILE
+
+# In standalone mode, clear the log file so the frontend sees a fresh session
+if not _PIPE_MODE:
+    try:
+        open(_STANDALONE_LOG_FILE, "w", encoding="utf-8").close()
+    except Exception:
+        pass
+
+def _forward_output(proc, label: str):
+    """Read lines from proc.stdout, print to our console AND write to the
+    shared log file so the frontend Agent Terminal always receives them.
+    Always writes to the log file — even in PIPE_MODE — so that after a
+    uvicorn --reload (where the pipe to main.py breaks) the log file
+    keeps growing and the /logfile endpoint serves fresh data."""
+    prefix = f"[{label}] "
+    try:
+        for raw in proc.stdout:
+            line = raw.rstrip("\n\r")
+            out = prefix + line
+            try:
+                print(out, flush=True)
+            except Exception:
+                pass
+            # Always write to the shared log file
+            try:
+                with open(_ACTIVE_LOG_FILE, "a", encoding="utf-8", errors="replace") as f:
+                    f.write(out + "\n")
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+# ─────────────────────────────────────────────────────────────
 # ALWAYS LOAD ROOT .env (single source of truth)
 # ─────────────────────────────────────────────────────────────
 ROOT_DIR = Path(__file__).resolve().parent
@@ -30,6 +77,7 @@ load_dotenv(ENV_PATH)
 ENV = os.environ.copy()
 ENV["PYTHONUTF8"] = "1"          # force UTF-8 so emoji in print() don't crash workers
 ENV["PYTHONIOENCODING"] = "utf-8"
+ENV["PYTHONUNBUFFERED"] = "1"    # disable Python output buffering so pipe gets lines immediately
 
 # ─────────────────────────────────────────────────────────────
 # move working directory to backend root
@@ -68,10 +116,18 @@ def open_log(name: str):
     log_path = LOGS_DIR / f"{name}.log"
     return open(log_path, "w", encoding="utf-8", buffering=1)
 
-# Windows: each service gets its own visible console window
-kwargs = {}
-if sys.platform == "win32":
-    kwargs["creationflags"] = subprocess.CREATE_NEW_CONSOLE
+# ─────────────────────────────────────────────────────────────
+# Subprocess launch flags — always pipe stdout so we can tee to
+# both the console and subprocess_output.log for the frontend.
+# ─────────────────────────────────────────────────────────────
+def make_popen_kwargs():
+    return dict(
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+    )
 
 
 # ─────────────────────────────────────────────────────────────
@@ -90,10 +146,16 @@ master_process = subprocess.Popen(
     [sys.executable, str(master_script)],
     cwd=str(master_script.parent),
     env=ENV,
-    **kwargs,
+    **make_popen_kwargs(),
 )
 
 print(f"   Master PID: {master_process.pid}")
+
+threading.Thread(
+    target=_forward_output,
+    args=(master_process, "MASTER"),
+    daemon=True,
+).start()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -139,6 +201,7 @@ workers = [
     ("Coding Worker",        "workers/coding_worker.py"),
     ("Documentation Worker", "workers/doc_worker.py"),
     ("Analysis Worker",      "workers/analysis_worker.py"),
+    ("Gemini Worker",        "workers/gemini_worker.py"),
 ]
 
 worker_processes = []
@@ -157,11 +220,19 @@ for name, rel in workers:
         [sys.executable, str(script)],
         cwd=str(ROOT_DIR / "workers"),   # CWD = workers/ so local imports resolve
         env=ENV,
-        **kwargs,
+        **make_popen_kwargs(),
     )
 
     worker_processes.append(p)
     print(f"   {name} PID: {p.pid}")
+
+    label = name.replace(" Worker", "").upper()
+    threading.Thread(
+        target=_forward_output,
+        args=(p, label),
+        daemon=True,
+    ).start()
+
     time.sleep(4)
 
 

@@ -28,6 +28,25 @@ body {
   flex-direction: column;
 }
 
+/* ── Agent terminal scrollbars ─────────────────────────────────────────── */
+.terminal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #1e4a6e transparent;
+}
+.terminal-scroll::-webkit-scrollbar {
+  width: 4px;
+}
+.terminal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.terminal-scroll::-webkit-scrollbar-thumb {
+  background: #1e4a6e;
+  border-radius: 9999px;
+}
+.terminal-scroll::-webkit-scrollbar-thumb:hover {
+  background: #00b4d8;
+}
+
 .app-main {
   flex: 1; 
 }

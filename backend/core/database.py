@@ -40,8 +40,8 @@ def _get_pool() -> ThreadedConnectionPool:
     if _pool is None or _pool.closed:
         db_config = _prepare_db_config()
         _pool = ThreadedConnectionPool(
-            minconn=1,
-            maxconn=10,          # keep well under Aiven's limit
+            minconn=2,
+            maxconn=20,          # keep well under Aiven's limit
             cursor_factory=RealDictCursor,
             **db_config
         )

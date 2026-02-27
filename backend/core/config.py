@@ -7,10 +7,15 @@ Always route to best worker (multithreading enabled)
 import os
 from dotenv import load_dotenv
 from pathlib import Path
-
-load_dotenv(Path(__file__).resolve().parents[1] / ".env")
-
 import sys
+
+# Load .env from backend root directory
+_backend_root = Path(__file__).resolve().parent.parent
+_env_file = _backend_root / ".env"
+
+# Force reload - clear any existing vars first, then load
+load_dotenv(_env_file, override=True)
+
 sys.stdout.reconfigure(encoding='utf-8')
 
 

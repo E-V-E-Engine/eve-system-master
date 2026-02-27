@@ -444,9 +444,9 @@ app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "*"],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
 
@@ -630,8 +630,18 @@ async def execute_single_step(
     Returns: (response_text, extra_data)
     """
     start_time = time.time()
-    print(f"\n{'─'*60}")
-    print(f"🎯 Step: {step_type.upper()} | {message[:60]}...")
+
+    # ── Rich task-start banner — picked up by frontend AgentTerminal parser ──
+    TASK_ICONS = {
+        "coding": "🔥", "documentation": "📝", "analysis": "📊",
+        "image_generation": "🎨", "general": "🤖",
+    }
+    task_icon = TASK_ICONS.get(step_type, "🤖")
+    task_label = step_type.upper().replace("_", " ")
+    print(f"\n{'='*60}")
+    print(f"{task_icon} {task_label} TASK RECEIVED")
+    print(f"{'='*60}")
+    print(f"Prompt: {message[:300]}")
     print(f"{'─'*60}")
 
     task_id = create_task(user_id=1, task_desc=message, task_type=step_type, priority=1)
@@ -728,7 +738,10 @@ async def execute_single_step(
         else:
             print(f"   ⚠️  Quality below threshold — retrying")
 
-    print(f"\n   ⏱️  Step total: {time.time() - start_time:.2f}s")
+    total_step = time.time() - start_time
+    status_icon = "✅" if success else "❌"
+    print(f"\n{status_icon} {task_label} task completed by {worker_name} in {total_step:.2f}s")
+    print(f"{'='*60}")
     return response_text, extra_data
 
 
