@@ -152,7 +152,7 @@ if not master_script.exists():
 # Define masters to launch: (id, port)
 MASTERS = [
     ("master-1", master_port),       # primary on configured port (default 8001)
-    ("master-2", master_port + 1),   # standby on next port       (default 8002)
+    # ("master-2", master_port + 1),   # standby disabled temporarily to save Aiven DB connections
 ]
 
 master_processes = []

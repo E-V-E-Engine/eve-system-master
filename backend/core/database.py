@@ -40,8 +40,8 @@ def _get_pool() -> ThreadedConnectionPool:
     if _pool is None or _pool.closed:
         db_config = _prepare_db_config()
         _pool = ThreadedConnectionPool(
-            minconn=2,
-            maxconn=20,          # keep well under Aiven's limit
+            minconn=1,
+            maxconn=4,           # 4 per process * 6 processes = 24 total (safely under Aiven's 25 limit)
             cursor_factory=RealDictCursor,
             connect_timeout=10,  # fail fast instead of waiting for OS TCP timeout
             **db_config
@@ -90,27 +90,32 @@ class _PooledConnection:
 # CONNECTION MANAGEMENT
 # =============================================================================
 
+import time
+
 def get_connection() -> _PooledConnection:
     """
-    Borrow a connection from the shared pool.
-
-    Usage is identical to before::
-
-        conn = get_connection()
-        cursor = conn.cursor()
-        ...
-        conn.close()   # returns connection to pool — does NOT destroy it
+    Borrow a connection from the shared pool, with retry logic for Aiven's strict limits.
     """
-    try:
-        pool = _get_pool()
-        conn = pool.getconn()
-        return _PooledConnection(conn, pool)
-    except Exception as e:
-        db_config = _prepare_db_config()
-        print(f"❌ Database connection failed: {e}")
-        print(f"   Config: {db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
-        print(f"   SSL Mode: {db_config.get('sslmode', 'default')}")
-        raise
+    max_retries = 5
+    base_delay = 1.0
+
+    for attempt in range(max_retries):
+        try:
+            pool = _get_pool()
+            conn = pool.getconn()
+            return _PooledConnection(conn, pool)
+        except Exception as e:
+            if attempt < max_retries - 1:
+                delay = base_delay * (2 ** attempt)
+                print(f"   ⚠️  Database connection failed (attempt {attempt+1}/{max_retries}): {e}")
+                print(f"   ⏳ Retrying in {delay}s...")
+                time.sleep(delay)
+            else:
+                db_config = _prepare_db_config()
+                print(f"❌ Database connection failed after {max_retries} attempts: {e}")
+                print(f"   Config: {db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
+                print(f"   SSL Mode: {db_config.get('sslmode', 'default')}")
+                raise
 
 # =============================================================================
 # DATABASE INITIALIZATION - PRODUCTION READY
@@ -1040,11 +1045,8 @@ def get_all_masters() -> List[Dict]:
 # AUTO-INITIALIZATION ON MODULE IMPORT
 # =============================================================================
 
-try:
-    init_database()
-except Exception as e:
-    print(f"⚠️  Warning: Could not auto-initialize database: {e}")
-    print("   Database will be initialized on first connection attempt")
+# Auto-initialization removed to prevent connection exhaustion.
+# Call init_database() explicitly from the Master Controller.
 
 if __name__ == "__main__":
     print("Running database initialization manually...")

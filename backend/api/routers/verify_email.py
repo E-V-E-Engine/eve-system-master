@@ -114,7 +114,7 @@ class VerifyEmailRequest(BaseModel):
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
 @router.post("/send-verification")
-async def send_verification(data: SendVerificationRequest):
+def send_verification(data: SendVerificationRequest):
     """Step 1. Send OTP to the given email before account creation."""
     from core.database import get_connection
     conn = get_connection()
@@ -143,7 +143,7 @@ async def send_verification(data: SendVerificationRequest):
 
 
 @router.post("/verify-email")
-async def verify_email(data: VerifyEmailRequest):
+def verify_email(data: VerifyEmailRequest):
     """Step 2. Validate OTP — returns verified=True so frontend can proceed with register."""
     entry = _verification_store.get(data.email)
     if not entry:

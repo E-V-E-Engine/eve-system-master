@@ -79,6 +79,7 @@ export default function Navbar() {
   };
 
   const AvatarBadge = ({ size = 28 }) => {
+    const [imgError, setImgError] = useState(false);
     const BACKEND = "http://localhost:8000";
     const resolveUrl = (url) => {
       if (!url) return null;
@@ -86,7 +87,7 @@ export default function Navbar() {
       return `${BACKEND}${url}`;
     };
 
-    if (profile?.pfp_url) {
+    if (profile?.pfp_url && !imgError) {
       return (
         <img
           src={resolveUrl(profile.pfp_url)}
@@ -98,16 +99,17 @@ export default function Navbar() {
             borderRadius: 8,
             objectFit: "cover",
           }}
+          onError={() => setImgError(true)}
         />
       );
     }
     const initials = profile?.full_name
       ? profile.full_name
-          .split(" ")
-          .map((w) => w[0])
-          .join("")
-          .slice(0, 2)
-          .toUpperCase()
+        .split(" ")
+        .map((w) => w[0])
+        .join("")
+        .slice(0, 2)
+        .toUpperCase()
       : (user?.email?.[0] || "U").toUpperCase();
     return (
       <span

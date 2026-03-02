@@ -121,5 +121,6 @@ async def upload_avatar(
 
     pfp_url = f"http://localhost:8000/static/avatars/{filename}"
 
-    row = update_profile_avatar(user_id, pfp_url)
+    from fastapi.concurrency import run_in_threadpool
+    row = await run_in_threadpool(update_profile_avatar, user_id, pfp_url)
     return _row_to_out(row, user_id, email)

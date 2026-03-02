@@ -126,7 +126,7 @@ class ResetPasswordRequest(BaseModel):
 # ── Routes ─────────────────────────────────────────────────────────────────────
 
 @router.post("/forgot-password")
-async def forgot_password(data: ForgotPasswordRequest):
+def forgot_password(data: ForgotPasswordRequest):
     """Step 1. Always 200 to prevent email enumeration."""
     conn = get_connection()
     cur  = conn.cursor()
@@ -150,7 +150,7 @@ async def forgot_password(data: ForgotPasswordRequest):
 
 
 @router.post("/verify-otp")
-async def verify_otp(data: VerifyOTPRequest):
+def verify_otp(data: VerifyOTPRequest):
     """Step 2. Validate OTP, return reset_token."""
     entry = _otp_store.get(data.email)
     if not entry:
@@ -175,7 +175,7 @@ async def verify_otp(data: VerifyOTPRequest):
 
 
 @router.post("/reset-password")
-async def reset_password(data: ResetPasswordRequest):
+def reset_password(data: ResetPasswordRequest):
     """Step 3. Set new password."""
     if len(data.new_password) < 6:
         raise HTTPException(status_code=400, detail="Password must be at least 6 characters")

@@ -1001,7 +1001,7 @@ async def execute_multi_step(
 # =============================================================================
 
 @app.post("/register_agent")
-async def register_agent_endpoint(data: dict):
+def register_agent_endpoint(data: dict):
     """Register a worker agent with the master."""
     try:
         agent_id = register_agent(
@@ -1030,7 +1030,7 @@ async def register_agent_endpoint(data: dict):
 
 
 @app.post("/agent_heartbeat")
-async def agent_heartbeat_endpoint(data: dict):
+def agent_heartbeat_endpoint(data: dict):
     """Receive periodic heartbeat from an agent."""
     try:
         agent_name = data.get('agent_name')
@@ -1126,7 +1126,7 @@ def clear_cache():
 
 
 @app.post("/store_file")
-async def store_file(data: dict):
+def store_file(data: dict):
     """Store a generated file to disk for later download."""
     file_id = f"file_{int(time.time())}_{abs(hash(data.get('filename', ''))) % 10000}"
     _file_storage.store(
@@ -1139,7 +1139,7 @@ async def store_file(data: dict):
 
 
 @app.get("/download/{file_id}")
-async def download_file(file_id: str):
+def download_file(file_id: str):
     """Download a previously stored file from disk."""
     f = _file_storage.get(file_id)
     if f is None:

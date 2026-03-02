@@ -1,17 +1,17 @@
 {
   "Worker-Analysis": {
-    "success_count": 12,
+    "success_count": 15,
     "failure_count": 0,
-    "total_tasks": 12,
-    "avg_response_time": 3.592461857501417,
-    "avg_quality_score": 6.85125,
+    "total_tasks": 15,
+    "avg_response_time": 5.695533914231445,
+    "avg_quality_score": 7.96897875,
     "total_tokens_used": 0,
     "total_cost": 0.0,
     "last_failure_time": null,
     "consecutive_failures": 0,
     "uptime_percentage": 100.0,
     "task_types": {
-      "analysis": 12
+      "analysis": 15
     },
     "response_time_history": [
       3.322829246520996,
@@ -24,9 +24,15 @@
       3.3741602897644043,
       2.5521528720855713,
       4.553450584411621,
-      3.696833848953247
+      3.696833848953247,
+      7.101354598999023,
+      6.888059139251709,
+      6.5764265060424805
     ],
     "success_history": [
+      1,
+      1,
+      1,
       1,
       1,
       1,
@@ -50,14 +56,19 @@
       6,
       8,
       6,
-      7
+      7,
+      7,
+      9,
+      9
     ],
     "cost_per_task": 0.0,
     "predicted_success_rate": 100.0,
     "performance_trend": "stable",
-    "optimal_task_types": [],
+    "optimal_task_types": [
+      "analysis"
+    ],
     "learning_phase": false,
-    "specialization_score": 0.0
+    "specialization_score": 100
   },
   "Worker-Coding": {
     "success_count": 4,
@@ -99,27 +110,30 @@
     "specialization_score": 0.0
   },
   "Worker-Documentation": {
-    "success_count": 1,
+    "success_count": 2,
     "failure_count": 0,
-    "total_tasks": 1,
-    "avg_response_time": 4.152565956115723,
-    "avg_quality_score": 6,
+    "total_tasks": 2,
+    "avg_response_time": 5.157665371894836,
+    "avg_quality_score": 6.5,
     "total_tokens_used": 0,
     "total_cost": 0.0,
     "last_failure_time": null,
     "consecutive_failures": 0,
     "uptime_percentage": 100.0,
     "task_types": {
-      "documentation": 1
+      "documentation": 2
     },
     "response_time_history": [
-      4.152565956115723
+      4.152565956115723,
+      6.16276478767395
     ],
     "success_history": [
+      1,
       1
     ],
     "quality_history": [
-      6
+      6,
+      7
     ],
     "cost_per_task": 0.0,
     "predicted_success_rate": 100.0,

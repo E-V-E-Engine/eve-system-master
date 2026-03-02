@@ -60,24 +60,34 @@ AI_TEMPERATURE = 0.7
 AI_TIMEOUT = 30
 
 # =============================================================================
-# DATABASE CONFIGURATION - PostgreSQL on Aiven
+# DATABASE CONFIGURATION
 # =============================================================================
 
 DB_TYPE = os.getenv("DB_TYPE", "postgresql")
+APP_ENV = os.getenv("ENV", "development")
 
-# Get absolute path to SSL certificate
-_current_dir = os.path.dirname(os.path.abspath(__file__))
-_ssl_cert_path = os.path.join(_current_dir, os.getenv("DB_SSL_CA", "ca.pem"))
+# Get absolute path to SSL certificate from backend root
+_ssl_cert_path = os.path.join(_backend_root, os.getenv("DB_SSL_CA", "ca.pem"))
 
-DB_CONFIG = {
-    "host": os.getenv("DB_HOST"),
-    "port": int(os.getenv("DB_PORT", 5432)),
-    "user": os.getenv("DB_USER"),
-    "password": os.getenv("DB_PASSWORD"),
-    "database": os.getenv("DB_NAME", "defaultdb"),
-    "sslmode": "require",
-    "sslrootcert": _ssl_cert_path
-}
+if APP_ENV == "development":
+    DB_CONFIG = {
+        "host": os.getenv("DEV_DB_HOST", "localhost"),
+        "port": int(os.getenv("DEV_DB_PORT", 5432)),
+        "user": os.getenv("DEV_DB_USER", "postgres"),
+        "password": os.getenv("DEV_DB_PASSWORD", "hello"),
+        "database": os.getenv("DEV_DB_NAME", "eve_db"),
+        "sslmode": "disable"
+    }
+else:
+    DB_CONFIG = {
+        "host": os.getenv("DB_HOST"),
+        "port": int(os.getenv("DB_PORT", 5432)),
+        "user": os.getenv("DB_USER"),
+        "password": os.getenv("DB_PASSWORD"),
+        "database": os.getenv("DB_NAME", "defaultdb"),
+        "sslmode": "require",
+        "sslrootcert": _ssl_cert_path
+    }
 
 # =============================================================================
 # CONTEXT ENGINE SETTINGS

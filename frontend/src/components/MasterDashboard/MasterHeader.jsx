@@ -13,12 +13,12 @@ const MasterHeader = ({ systemStatus, masterNodeId, agents = [] }) => {
         const response = await fetch("http://localhost:8000/api/logs/agents-metrics");
         if (response.ok) {
           const data = await response.json();
-          
+
           if (data.agents && data.agents.length > 0) {
             // Calculate real throughput and latency from agents
             const totalTasks = data.agents.reduce((sum, agent) => sum + (agent.activeTasks || 0), 0);
             const avgLatency = data.agents.reduce((sum, agent) => sum + (agent.avgResponseTime || 0), 0) / data.agents.length;
-            
+
             setThroughput(totalTasks);
             setLatency(Math.round(avgLatency));
           }
@@ -26,18 +26,18 @@ const MasterHeader = ({ systemStatus, masterNodeId, agents = [] }) => {
       } catch (error) {
         console.error("Failed to fetch real metrics:", error);
       }
-      
+
       setHeartbeat(new Date());
     };
 
     // Fetch initial metrics
     fetchMetrics();
-    
+
     // Update every second
     const interval = setInterval(fetchMetrics, 1000);
-    
+
     return () => clearInterval(interval);
-  }, [agents]);
+  }, []);
 
   const getStatusColor = () => {
     if (systemStatus === "Healthy") return "text-[#00ff9d]";

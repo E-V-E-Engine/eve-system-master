@@ -16,6 +16,7 @@ import httpx
 import uuid
 import os
 import asyncio
+from fastapi.concurrency import run_in_threadpool
 
 from api.deps import get_current_user
 from core.database import (
@@ -84,7 +85,7 @@ async def wait_for_master(retries: int = 10, delay: float = 1.5) -> bool:
     global _master_confirmed
     if _master_confirmed:
         return True
-    master_urls = _get_all_master_urls()
+    master_urls = await run_in_threadpool(_get_all_master_urls)
     async with httpx.AsyncClient(timeout=3.0) as client:
         for attempt in range(retries):
             for url in master_urls:
@@ -114,27 +115,26 @@ async def send_message(
     global _master_confirmed
     user_id = str(current_user["user_id"])
 
-    if not conversation_id:
-        conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
-    create_or_get_conversation(conversation_id, int(user_id))
+    def _db_init():
+        create_or_get_conversation(conversation_id, int(user_id))
+        tid = None
+        try:
+            tid = create_task(
+                user_id=int(user_id),
+                task_desc=message[:500],
+                task_type="general",
+                priority=1,
+            )
+            log_system_event("info", f"Task created: {tid} for user {user_id}")
+        except Exception as e:
+            print(f"⚠️  Could not create task record: {e}")
+        return tid
 
-    # NOTE: message storage handled by master controller (avoids duplicates)
-
-    task_id = None
-    try:
-        task_id = create_task(
-            user_id=int(user_id),
-            task_desc=message[:500],
-            task_type="general",
-            priority=1,
-        )
-        log_system_event("info", f"Task created: {task_id} for user {user_id}")
-    except Exception as e:
-        print(f"⚠️  Could not create task record: {e}")
+    task_id = await run_in_threadpool(_db_init)
 
     master_ready = await wait_for_master(retries=10, delay=1.5)
     if not master_ready:
-        log_system_event("error", f"No master ready after retries - user {user_id}")
+        await run_in_threadpool(log_system_event, "error", f"No master ready after retries - user {user_id}")
         raise HTTPException(
             status_code=503,
             detail=(
@@ -164,7 +164,7 @@ async def send_message(
                     )
 
             # Try each master (active first, then standbys)
-            master_urls = _get_all_master_urls()
+            master_urls = await run_in_threadpool(_get_all_master_urls)
             last_error = None
 
             for master_url in master_urls:
@@ -186,15 +186,17 @@ async def send_message(
                     if master_url != master_urls[0]:
                         print(f"🔄 Failover: {master_urls[0]} → {master_url}")
                         # Extract master_id from DB to promote
-                        try:
-                            all_masters = get_all_masters()
-                            for m in all_masters:
-                                if f"http://{m['host']}:{m['port']}" == master_url:
-                                    set_active_master(m['master_id'])
-                                    log_system_event("info", f"Failover: promoted {m['master_id']} to active")
-                                    break
-                        except Exception:
-                            pass
+                        def _promote():
+                            try:
+                                all_masters = get_all_masters()
+                                for m in all_masters:
+                                    if f"http://{m['host']}:{m['port']}" == master_url:
+                                        set_active_master(m['master_id'])
+                                        log_system_event("info", f"Failover: promoted {m['master_id']} to active")
+                                        break
+                            except Exception:
+                                pass
+                        await run_in_threadpool(_promote)
 
                     break  # success — stop trying other masters
 
@@ -209,18 +211,18 @@ async def send_message(
 
     except httpx.TimeoutException:
         _master_confirmed = False
-        log_system_event("error", "All master controllers timed out")
+        await run_in_threadpool(log_system_event, "error", "All master controllers timed out")
         raise HTTPException(status_code=504, detail="Master controller timed out")
 
     except httpx.HTTPStatusError as e:
         _master_confirmed = False
-        log_system_event("error", f"Master HTTP error: {e.response.status_code}")
+        await run_in_threadpool(log_system_event, "error", f"Master HTTP error: {e.response.status_code}")
         raise HTTPException(status_code=502, detail=f"Master controller error: {e.response.text[:200]}")
 
     except Exception as e:
         _master_confirmed = False
         err_detail = str(e)
-        log_system_event("error", f"All masters unreachable: {err_detail[:200]}")
+        await run_in_threadpool(log_system_event, "error", f"All masters unreachable: {err_detail[:200]}")
         raise HTTPException(
             status_code=503,
             detail=(
@@ -232,16 +234,18 @@ async def send_message(
         # NOTE: message storage handled by master controller (avoids duplicates)
 
         if task_id:
-            try:
-                store_execution_result(
-                    task_id=task_id,
-                    agent_id=1,
-                    output_data=ai_response or "No response",
-                    success=master_success,
-                    execution_time=0.0,
-                )
-            except Exception as e:
-                print(f"⚠️  Could not store execution result: {e}")
+            def _store_result():
+                try:
+                    store_execution_result(
+                        task_id=task_id,
+                        agent_id=1,
+                        output_data=ai_response or "No response",
+                        success=master_success,
+                        execution_time=0.0,
+                    )
+                except Exception as e:
+                    print(f"⚠️  Could not store execution result: {e}")
+            await run_in_threadpool(_store_result)
 
     payload = {"response": ai_response, "conversation_id": conversation_id}
     if extra_file:

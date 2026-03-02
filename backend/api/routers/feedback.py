@@ -35,7 +35,7 @@ def _stars(rating: int) -> str:
 
 
 @router.post("/send")
-async def send_feedback(
+def send_feedback(
     payload: FeedbackPayload,
     current_user: dict = Depends(get_current_user),
 ):

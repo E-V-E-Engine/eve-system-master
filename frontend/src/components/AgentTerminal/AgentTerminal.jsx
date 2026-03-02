@@ -176,26 +176,20 @@ const parseTaskBlocks = (lines) => {
     }
 
     // Check for success completion
-    // Matches all worker completion prints:
-    //   "✅ Coding task completed in 2.3s"
-    //   "✅ Image generated in 3.2s"
-    //   "✅ Analysis task completed in 1.8s"
-    //   "✅ Documentation task completed in 4.1s"
-    const doneMatch = line.match(/✅.*in\s+([\d.]+)s/i);
+    // Matches worker completion prints: "✅ Coding task completed in 2.3s"
+    // Also matches master completion prints: "✅ CODING task completed by Worker Analysis in 11.31s"
+    const doneMatch = line.match(/✅.*completed.*in\s+([\d.]+)s/i) || line.match(/✅.*completed/i);
     if (doneMatch) {
       current.status = "success";
-      current.elapsed = parseFloat(doneMatch[1]);
-    } else if (/❌/.test(line) && /failed|error/i.test(line)) {
+      current.elapsed = doneMatch[1] ? parseFloat(doneMatch[1]) : null;
+    } else if (/❌/.test(line) && /failed|error|exception/i.test(line)) {
       if (current.status !== "success") current.status = "error";
     }
 
     // HTTP completion line from worker uvicorn (worker-side terminator)
-    const httpMatch = line.match(/"(POST|GET)\s+\/execute[^"]*"\s+(\d+)/);
-    if (httpMatch) {
+    const httpMatch = line.match(/"(POST|GET)\s+\/[a-zA-Z0-9_\/-]*"\s+(\d+)/);
+    if (httpMatch && line.includes("/execute")) {
       current.httpStatus = parseInt(httpMatch[2], 10);
-      blocks.push(current);
-      current = null;
-      continue;
     }
 
     // Master-side terminator: closing ══ separator AFTER we already have a status
@@ -212,15 +206,15 @@ const parseTaskBlocks = (lines) => {
 };
 
 // ── TaskExecutionCard component ───────────────────────────────────────────────
-const TaskExecutionCard = ({ block, isLatest }) => {
+const TaskExecutionCard = ({ block, isLatest, isLast }) => {
   const [expanded, setExpanded] = React.useState(isLatest);
 
-  const borderClass =
+  const bgClass =
     block.status === "success"
-      ? "border-green-500/30 bg-green-950/10"
+      ? "bg-green-950/10"
       : block.status === "error"
-        ? "border-red-500/30 bg-red-950/10"
-        : "border-cyan-500/30 bg-cyan-950/10 animate-pulse";
+        ? "bg-red-950/10"
+        : "bg-cyan-950/10 animate-pulse";
 
   const statusBadge =
     block.status === "success"
@@ -230,7 +224,7 @@ const TaskExecutionCard = ({ block, isLatest }) => {
         : <span className="text-cyan-400 text-xs flex items-center gap-1"><Loader2 size={10} className="animate-spin" /> EXECUTING…</span>;
 
   return (
-    <div className={`border rounded mb-2 overflow-hidden ${borderClass}`}>
+    <div className={`${bgClass} ${isLast ? '' : 'border-b border-white/10'}`}>
       {/* Header row */}
       <button
         onClick={() => setExpanded((e) => !e)}
@@ -240,11 +234,11 @@ const TaskExecutionCard = ({ block, isLatest }) => {
         <span className="font-bold text-xs tracking-widest text-white flex-1">{block.label}</span>
         {statusBadge}
         {block.httpStatus && (
-          <span className={`text-xs ml-2 ${block.httpStatus < 300 ? "text-green-500" : "text-red-400"}`}>
+          <span className={`text-xs ml-2 w-14 text-right ${block.httpStatus < 300 ? "text-green-500" : "text-red-400"}`}>
             HTTP {block.httpStatus}
           </span>
         )}
-        <span className="text-slate-600 text-xs ml-2">{expanded ? "▲" : "▼"}</span>
+        <span className="text-slate-600 text-xs ml-2 w-4 text-center">{expanded ? "▲" : "▼"}</span>
       </button>
 
       {/* Body */}
@@ -348,7 +342,7 @@ const AgentTerminal = ({ agentName, nodeId }) => {
       try {
         const lines = JSON.parse(e.data);
         setLogs(lines);
-      } catch (_) {}
+      } catch (_) { }
     });
 
     // Individual new lines streamed in real-time
@@ -589,16 +583,13 @@ const AgentTerminal = ({ agentName, nodeId }) => {
         ) : (
           <div className="space-y-2">
             {activeTasks.length > 0 ? (
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                {activeTasks.map((t) => (
+              <div className="border border-cyan-500/20 rounded overflow-hidden">
+                {activeTasks.map((t, i) => (
                   <div
                     key={t.agentId}
-                    className={`rounded border px-3 py-2 text-xs space-y-1 ${t.status === "busy"
-                      ? "border-cyan-500/40 bg-cyan-900/10"
-                      : "border-white/10 bg-[#0f1623]"
-                      }`}
+                    className={`flex items-center gap-3 px-3 py-2 text-xs ${i !== activeTasks.length - 1 ? 'border-b border-white/5' : ''} ${t.status === "busy" ? "bg-cyan-900/10" : "bg-[#0f1623]"}`}
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex items-center gap-2 w-1/4">
                       {t.status === "busy" ? (
                         <Loader2 size={10} className="text-cyan-400 animate-spin flex-shrink-0" />
                       ) : (
@@ -607,28 +598,27 @@ const AgentTerminal = ({ agentName, nodeId }) => {
                       <span className={`font-bold truncate ${t.status === "busy" ? "text-cyan-300" : "text-slate-300"}`}>
                         {t.name}
                       </span>
-                      <span
-                        className={`ml-auto flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono ${t.status === "busy"
-                          ? "bg-cyan-900/60 text-cyan-300"
-                          : "bg-slate-800 text-slate-400"
-                          }`}
-                      >
-                        {t.status.toUpperCase()}
-                      </span>
                     </div>
-                    <div className="text-slate-500">
+                    <span
+                      className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono ${t.status === "busy"
+                        ? "bg-cyan-900/60 text-cyan-300"
+                        : "bg-slate-800 text-slate-400"
+                        }`}
+                    >
+                      {t.status.toUpperCase()}
+                    </span>
+                    <div className="text-slate-500 w-1/4">
                       Capability: <span className="text-slate-300 font-mono">{t.capability}</span>
                     </div>
-                    {t.currentTask && (
-                      <div className="text-slate-500 font-mono">
-                        Task: <span className="text-cyan-400">{t.currentTask}</span>
-                      </div>
-                    )}
-                    {t.waiting > 0 && (
-                      <div className="text-slate-500">
-                        Queued: <span className="text-yellow-400">{t.waiting}</span>
-                      </div>
-                    )}
+                    <div className="flex-1 truncate">
+                      {t.currentTask ? (
+                        <span className="text-slate-500 font-mono">
+                          Task: <span className="text-cyan-400">{t.currentTask}</span>
+                        </span>
+                      ) : (
+                        t.waiting > 0 && <span className="text-slate-500">Queued: <span className="text-yellow-400">{t.waiting}</span></span>
+                      )}
+                    </div>
                   </div>
                 ))}
               </div>
@@ -661,12 +651,14 @@ const AgentTerminal = ({ agentName, nodeId }) => {
         )}
 
         {/* Task execution blocks */}
-        {taskBlocks.length > 0 && (
+        {taskBlocks.length > 0 && !(agentName || "").toUpperCase().includes("MISC") && (
           <div className="mt-3 pt-3 border-t border-white/5">
             <div className="text-xs text-slate-500 mb-2">Task Execution Log ({taskBlocks.length}):</div>
-            {taskBlocks.map((block, i) => (
-              <TaskExecutionCard key={i} block={block} isLatest={i === taskBlocks.length - 1} />
-            ))}
+            <div className="border border-cyan-500/20 rounded overflow-hidden">
+              {taskBlocks.map((block, i) => (
+                <TaskExecutionCard key={i} block={block} isLatest={i === taskBlocks.length - 1} isLast={i === taskBlocks.length - 1} />
+              ))}
+            </div>
           </div>
         )}
       </div>

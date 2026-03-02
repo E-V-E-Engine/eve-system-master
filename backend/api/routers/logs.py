@@ -415,6 +415,9 @@ def get_agents_metrics():
     if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 2:
         return _agents_metrics_cache["data"]
 
+    # Pre-emptively update timestamp to prevent cache stampedes under heavy simultaneous load
+    _agents_metrics_cache["ts"] = now
+
     # ── Pull live data in parallel (best-effort) ──────────────────────────
     perf_metrics = _load_perf_metrics()          # from disk — fast
     cap_queues   = _fetch_master_queue()          # from master:8001
@@ -606,9 +609,22 @@ async def stream_agent_logs(agent: str = "all", limit: int = 500):
     )
 
 
+# Global cache for the entire worker-status response to prevent master controller overload
+_full_worker_status_cache = {"data": None, "ts": 0}
+
 @router.get("/worker-status")
 def get_worker_status():
     """Proxy master controller endpoints to get live worker + task data"""
+    global _full_worker_status_cache
+    now = _time.time()
+    
+    # Return cached response if less than 2 seconds old
+    if _full_worker_status_cache["data"] is not None and (now - _full_worker_status_cache["ts"]) < 2:
+        return _full_worker_status_cache["data"]
+        
+    # Pre-emptively update timestamp to prevent stampedes
+    _full_worker_status_cache["ts"] = now
+
     master_url = "http://localhost:8001"
     result = {
         "workers": [],
@@ -660,6 +676,8 @@ def get_worker_status():
     # Pull agents from DB — cached for 5 seconds to avoid pool exhaustion
     now = _time.time()
     if now - _worker_cache["ts"] >= 5:
+        # Pre-emptively set timestamp to avoid cache stampede from simultaneous frontend requests
+        _worker_cache["ts"] = now
         con = None
         cur = None
         try:
@@ -694,4 +712,8 @@ def get_worker_status():
                 con.close()
 
     result["db_agents"] = _worker_cache["data"]
+    
+    # Save to top-level cache
+    _full_worker_status_cache["data"] = result
+    
     return result
