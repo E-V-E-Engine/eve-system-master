@@ -1,43 +1,7 @@
-import React, { useEffect, useState } from "react";
+import React from "react";
 import { Activity } from "lucide-react";
 
-const MasterHeader = ({ systemStatus, masterNodeId, agents = [] }) => {
-  const [throughput, setThroughput] = useState(0);
-  const [latency, setLatency] = useState(0);
-  const [heartbeat, setHeartbeat] = useState(new Date());
-
-  useEffect(() => {
-    // Fetch real metrics from agents
-    const fetchMetrics = async () => {
-      try {
-        const response = await fetch("http://localhost:8000/api/logs/agents-metrics");
-        if (response.ok) {
-          const data = await response.json();
-
-          if (data.agents && data.agents.length > 0) {
-            // Calculate real throughput and latency from agents
-            const totalTasks = data.agents.reduce((sum, agent) => sum + (agent.activeTasks || 0), 0);
-            const avgLatency = data.agents.reduce((sum, agent) => sum + (agent.avgResponseTime || 0), 0) / data.agents.length;
-
-            setThroughput(totalTasks);
-            setLatency(Math.round(avgLatency));
-          }
-        }
-      } catch (error) {
-        console.error("Failed to fetch real metrics:", error);
-      }
-
-      setHeartbeat(new Date());
-    };
-
-    // Fetch initial metrics
-    fetchMetrics();
-
-    // Update every second
-    const interval = setInterval(fetchMetrics, 3000);
-
-    return () => clearInterval(interval);
-  }, []);
+const MasterHeader = ({ systemStatus, masterNodeId, agents = [], throughput = 0, latency = 0, heartbeat = new Date() }) => {
 
   const getStatusColor = () => {
     if (systemStatus === "Healthy") return "text-[#00ff9d]";

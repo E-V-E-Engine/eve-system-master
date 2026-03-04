@@ -1,50 +1,58 @@
-import React, { useEffect, useReducer, useRef } from "react";
+import React, { useEffect, useReducer, useRef, useState } from "react";
 import MasterHeader from "../components/MasterDashboard/MasterHeader.jsx";
 import PerformanceGraph from "../components/MasterDashboard/PerformanceGraph";
 import AgentStatusCard from "../components/MasterDashboard/AgentStatusCard";
-import SimulationControls from "../components/MasterDashboard/SimulationControls";
 import { dashboardReducer, initialState } from "../state/dashboardReducer";
 
 const Dashboard = () => {
   const [state, dispatch] = useReducer(dashboardReducer, initialState);
   const intervalRef = useRef(null);
+  const abortRef = useRef(null);
+  const [headerMetrics, setHeaderMetrics] = useState({ throughput: 0, latency: 0, heartbeat: new Date() });
 
-  // Fetch real agent metrics from backend every 2 seconds
+  // Single fetch source for all dashboard data — 1s interval
   useEffect(() => {
     const fetchAndDispatch = async () => {
+      // Cancel any previous in-flight request
+      if (abortRef.current) abortRef.current.abort();
+      abortRef.current = new AbortController();
+
       try {
-        const response = await fetch("http://localhost:8000/api/logs/agents-metrics");
+        const response = await fetch("http://localhost:8000/api/logs/agents-metrics", {
+          signal: abortRef.current.signal,
+        });
         if (response.ok) {
           const data = await response.json();
           if (data.agents && data.agents.length > 0) {
             dispatch({ type: "UPDATE_DATA_FROM_REAL", payload: data.agents });
-            return; // real data dispatched — skip fallback
+            // Compute header metrics here — no second fetch needed
+            const throughput = data.agents.reduce((sum, a) => sum + (a.activeTasks || 0), 0);
+            const latency = Math.round(
+              data.agents.reduce((sum, a) => sum + (a.avgResponseTime || 0), 0) / data.agents.length
+            );
+            setHeaderMetrics({ throughput, latency, heartbeat: new Date() });
+            return;
           }
         }
       } catch (error) {
-        console.error("Failed to fetch real agent metrics:", error);
+        if (error.name !== "AbortError") {
+          console.error("Failed to fetch real agent metrics:", error);
+        }
       }
 
-      // Fallback: no real data available — push a zeroed tick
+      // Fallback: no real data — push a zeroed tick
       dispatch({ type: "UPDATE_DATA" });
+      setHeaderMetrics(prev => ({ ...prev, heartbeat: new Date() }));
     };
 
-    // Fetch immediately on mount
     fetchAndDispatch();
-
-    // Then every 2 seconds
-    intervalRef.current = setInterval(fetchAndDispatch, 2000);
+    intervalRef.current = setInterval(fetchAndDispatch, 1000);
 
     return () => {
-      if (intervalRef.current) {
-        clearInterval(intervalRef.current);
-      }
+      clearInterval(intervalRef.current);
+      if (abortRef.current) abortRef.current.abort();
     };
   }, []);
-
-  const handleSimulateFailure = () => {
-    dispatch({ type: "SIMULATE_FAILURE" });
-  };
 
   return (
     <div className="relative min-h-screen pb-20 bg-[#0b1220] text-white pt-40">
@@ -57,6 +65,9 @@ const Dashboard = () => {
         systemStatus={state.systemStatus}
         masterNodeId={state.masterNodeId}
         agents={state.agents}
+        throughput={headerMetrics.throughput}
+        latency={headerMetrics.latency}
+        heartbeat={headerMetrics.heartbeat}
       />
 
       {/* Main Content */}
@@ -85,8 +96,6 @@ const Dashboard = () => {
         </div>
       </div>
 
-      {/* Simulation Controls */}
-      <SimulationControls onSimulateFailure={handleSimulateFailure} />
     </div>
   );
 };

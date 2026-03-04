@@ -163,31 +163,6 @@ export const dashboardReducer = (state, action) => {
       };
     }
 
-    case "SIMULATE_FAILURE": {
-      // Pick a random agent to fail
-      const healthyAgents = state.agents.filter((a) => !a.failureState);
-      if (healthyAgents.length === 0) return state;
-
-      const targetAgent = healthyAgents[Math.floor(Math.random() * healthyAgents.length)];
-      const updatedAgents = state.agents.map((agent) =>
-        agent.id === targetAgent.id
-          ? {
-            ...agent,
-            failureState: { startTime: Date.now() },
-            state: "Failed",
-            health: "critical",
-            lastError: "Simulated failure initiated",
-          }
-          : agent
-      );
-
-      return {
-        ...state,
-        agents: updatedAgents,
-        systemStatus: "Failover Active",
-      };
-    }
-
     case "SET_METRIC":
       return {
         ...state,
