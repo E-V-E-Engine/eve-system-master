@@ -230,7 +230,6 @@ workers = [
     ("Coding Worker",        "workers/coding_worker.py"),
     ("Documentation Worker", "workers/doc_worker.py"),
     ("Analysis Worker",      "workers/analysis_worker.py"),
-    ("Gemini Worker",        "workers/gemini_worker.py"),
 ]
 
 worker_processes = []

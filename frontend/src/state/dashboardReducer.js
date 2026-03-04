@@ -1,5 +1,3 @@
-import { generateDataPoint } from "../utils/dataGenerator";
-
 const AGENTS_CONFIG = [
   {
     id: "doc",
@@ -21,6 +19,15 @@ const AGENTS_CONFIG = [
   },
 ];
 
+// Zero-filled initial data point
+const ZERO_POINT = {
+  executionTime: 0,
+  successRate: 0,
+  cpuUtilization: 0,
+  retryCount: 0,
+  queueLength: 0,
+};
+
 const createInitialAgent = (config) => ({
   ...config,
   state: "Idle",
@@ -29,12 +36,8 @@ const createInitialAgent = (config) => ({
   lastError: null,
   health: "healthy",
   history: Array(120).fill(null).map((_, i) => ({
-    timestamp: Date.now() - (120 - i) * 500,
-    executionTime: 50 + Math.random() * 50,
-    successRate: 95 + Math.random() * 5,
-    cpuUtilization: 20 + Math.random() * 30,
-    retryCount: 0,
-    queueLength: Math.floor(Math.random() * 3),
+    timestamp: Date.now() - (120 - i) * 2000,
+    ...ZERO_POINT,
   })),
   failureState: null,
 });
@@ -50,17 +53,17 @@ export const initialState = {
 export const dashboardReducer = (state, action) => {
   switch (action.type) {
     case "UPDATE_DATA": {
+      // Fallback tick — push a zeroed data point to keep the graph scrolling
+      // when real backend data is not available yet.
       const now = Date.now();
       const updatedAgents = state.agents.map((agent) => {
-        // Handle failure state
+        // Handle failure simulation state
         if (agent.failureState) {
           const elapsed = now - agent.failureState.startTime;
-          const recoveryTime = 8000; // 8 seconds recovery
+          const recoveryTime = 8000;
 
           if (elapsed < recoveryTime) {
-            // Still in failure mode
-            const dataPoint = generateDataPoint(agent, true);
-            const newHistory = [...agent.history.slice(1), { timestamp: now, ...dataPoint }];
+            const newHistory = [...agent.history.slice(1), { timestamp: now, ...ZERO_POINT }];
             return {
               ...agent,
               history: newHistory,
@@ -69,9 +72,7 @@ export const dashboardReducer = (state, action) => {
               lastError: "Task execution timeout",
             };
           } else {
-            // Recovery phase
-            const dataPoint = generateDataPoint(agent, false);
-            const newHistory = [...agent.history.slice(1), { timestamp: now, ...dataPoint }];
+            const newHistory = [...agent.history.slice(1), { timestamp: now, ...ZERO_POINT }];
             return {
               ...agent,
               history: newHistory,
@@ -83,37 +84,16 @@ export const dashboardReducer = (state, action) => {
           }
         }
 
-        // Normal operation
-        const dataPoint = generateDataPoint(agent, false);
-        const newHistory = [...agent.history.slice(1), { timestamp: now, ...dataPoint }];
-
-        // Calculate metrics from recent history
-        const recentData = newHistory.slice(-20);
-        const avgResponseTime = Math.round(
-          recentData.reduce((sum, d) => sum + d.executionTime, 0) / recentData.length
-        );
-        const activeTasks = recentData[recentData.length - 1].queueLength;
-
-        // Determine state based on activity
-        let agentState = "Idle";
-        if (dataPoint.queueLength > 3) {
-          agentState = "Executing";
-        } else if (dataPoint.queueLength > 0) {
-          agentState = "Idle";
-        }
+        // Normal — just append a zeroed point (no fake data)
+        const lastPoint = agent.history[agent.history.length - 1] || ZERO_POINT;
+        const newHistory = [...agent.history.slice(1), { timestamp: now, ...lastPoint, timestamp: now }];
 
         return {
           ...agent,
           history: newHistory,
-          state: agentState,
-          activeTasks,
-          avgResponseTime,
-          health: "healthy",
-          lastError: null,
         };
       });
 
-      // Determine system status
       const hasFailures = updatedAgents.some((a) => a.health === "critical");
       const hasWarnings = updatedAgents.some((a) => a.health === "warning");
       let systemStatus = "Healthy";
@@ -131,10 +111,9 @@ export const dashboardReducer = (state, action) => {
       // Update agents with real metrics from backend
       const realAgents = action.payload || [];
       const now = Date.now();
-      
+
       const updatedAgents = state.agents.map((agent) => {
-        // Match by id (backend now returns "code"/"doc"/"analysis" to match state ids)
-        // Fall back to specialization/name substring matching
+        // Match by id — backend returns "code"/"doc"/"analysis"
         const realData = realAgents.find(
           (a) =>
             a.id === agent.id ||
@@ -142,39 +121,35 @@ export const dashboardReducer = (state, action) => {
             (agent.id === "doc" && (a.specialization || "").toLowerCase().includes("doc")) ||
             (agent.id === "code" && (a.specialization || "").toLowerCase().includes("cod"))
         );
-        
+
         if (!realData) return agent;
-        
+
         // Create data point from real metrics
+        // executionTime = 0 when idle (graph shows real-time activity only)
+        const isActive = (realData.activeTasks || 0) > 0;
         const dataPoint = {
           timestamp: now,
-          executionTime: realData.avgResponseTime > 0 ? realData.avgResponseTime : (agent.history.slice(-1)[0]?.executionTime || 50),
-          successRate: realData.successRate || 95,
-          cpuUtilization: realData.cpuUtilization || 20,
+          executionTime: isActive ? (realData.avgResponseTime || 0) : 0,
+          successRate: realData.successRate || 0,
+          cpuUtilization: realData.cpuUtilization || 0,
           retryCount: 0,
           queueLength: realData.activeTasks || 0,
         };
-        
+
         const newHistory = [...agent.history.slice(1), dataPoint];
 
-        // Use real avgResponseTime when available; otherwise derive from recent history
-        const computedAvgRt = realData.avgResponseTime > 0
-          ? realData.avgResponseTime
-          : Math.round(newHistory.slice(-20).reduce((s, d) => s + d.executionTime, 0) / Math.min(newHistory.length, 20));
-        
         return {
           ...agent,
           history: newHistory,
           state: realData.state || "Idle",
           activeTasks: realData.activeTasks ?? 0,
-          avgResponseTime: computedAvgRt,
+          avgResponseTime: realData.avgResponseTime || 0,
           health: realData.health || "healthy",
           lastError: null,
           description: realData.description || agent.description,
         };
       });
 
-      // Determine system status from real data
       const hasFailures = updatedAgents.some((a) => a.health === "critical");
       const hasWarnings = updatedAgents.some((a) => a.health === "warning");
       let systemStatus = "Healthy";
@@ -197,12 +172,12 @@ export const dashboardReducer = (state, action) => {
       const updatedAgents = state.agents.map((agent) =>
         agent.id === targetAgent.id
           ? {
-              ...agent,
-              failureState: { startTime: Date.now() },
-              state: "Failed",
-              health: "critical",
-              lastError: "Simulated failure initiated",
-            }
+            ...agent,
+            failureState: { startTime: Date.now() },
+            state: "Failed",
+            health: "critical",
+            lastError: "Simulated failure initiated",
+          }
           : agent
       );
 

@@ -29,8 +29,6 @@ const getLineColor = (line) => {
     return "text-green-400";
   if (l.startsWith("[master]"))
     return "text-purple-400";
-  if (l.startsWith("[gemini]"))
-    return "text-yellow-300";
   if (l.startsWith("[coding]"))
     return "text-cyan-400";
   if (l.startsWith("[documentation]") || l.startsWith("[doc]"))
@@ -124,7 +122,6 @@ const TASK_HEADERS = [
   { pattern: /🔥.*CODING.*TASK/i, type: "coding", icon: "🔥", label: "CODING TASK" },
   { pattern: /📊.*ANALYSIS.*TASK|🔍.*ANALYSIS|🧠.*ANALYSIS/i, type: "analysis", icon: "📊", label: "ANALYSIS TASK" },
   { pattern: /📝.*DOC.*TASK|📄.*DOCUMENT.*TASK/i, type: "documentation", icon: "📝", label: "DOCUMENTATION TASK" },
-  { pattern: /🌟.*GEMINI.*TASK/i, type: "gemini", icon: "🌟", label: "GEMINI TASK" },
   { pattern: /🤖.*GENERAL.*TASK|🤖.*TASK RECEIVED/i, type: "general", icon: "🤖", label: "TASK" },
   // catch-all after specific ones
   { pattern: /TASK RECEIVED/i, type: "general", icon: "⚡", label: "TASK" },
@@ -146,7 +143,7 @@ const parseTaskBlocks = (lines) => {
     // strip timestamp prefix [HH:MM:SS] and worker prefix [CODING] / [MASTER] etc.
     const line = raw
       .replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "")
-      .replace(/^\[(CODING|DOCUMENTATION|DOC|ANALYSIS|MASTER|GEMINI)\]\s*/i, "");
+      .replace(/^\[(CODING|DOCUMENTATION|DOC|ANALYSIS|MASTER)\]\s*/i, "");
 
     // Check if this line starts a new task block
     const header = TASK_HEADERS.find((h) => h.pattern.test(line));

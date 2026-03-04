@@ -34,7 +34,7 @@ const MasterHeader = ({ systemStatus, masterNodeId, agents = [] }) => {
     fetchMetrics();
 
     // Update every second
-    const interval = setInterval(fetchMetrics, 1000);
+    const interval = setInterval(fetchMetrics, 3000);
 
     return () => clearInterval(interval);
   }, []);

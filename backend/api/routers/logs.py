@@ -372,17 +372,18 @@ def _load_perf_metrics() -> dict:
         return {}
 
 
-def _fetch_master_queue() -> dict:
-    """Return capability_queues dict from master controller /queue/stats."""
+def _fetch_master_queue() -> tuple:
+    """Return (capability_queues, agents) from master controller /queue/stats."""
     if not http_requests:
-        return {}
+        return {}, {}
     try:
         r = http_requests.get("http://localhost:8001/queue/stats", timeout=2)
         if r.ok:
-            return r.json().get("capability_queues", {})
+            data = r.json()
+            return data.get("capability_queues", {}), data.get("agents", {})
     except Exception:
         pass
-    return {}
+    return {}, {}
 
 
 def _fetch_master_agent_statuses() -> dict:
@@ -420,8 +421,8 @@ def get_agents_metrics():
 
     # ── Pull live data in parallel (best-effort) ──────────────────────────
     perf_metrics = _load_perf_metrics()          # from disk — fast
-    cap_queues   = _fetch_master_queue()          # from master:8001
-    cap_statuses = _fetch_master_agent_statuses() # from master:8001
+    cap_queues, queue_agents = _fetch_master_queue()  # from master:8001
+    cap_statuses = _fetch_master_agent_statuses()     # from master:8001
 
     con = None
     cur = None
@@ -434,6 +435,7 @@ def get_agents_metrics():
             SELECT agent_id, agent_name, capability, status,
                    last_heartbeat, cpu_usage, memory_usage
             FROM ai_agents
+            WHERE LOWER(capability) != 'gemini'
             ORDER BY agent_id
             """
         )
@@ -443,13 +445,28 @@ def get_agents_metrics():
         for agent in agents:
             cap = (agent.get("capability") or "unknown").lower()
 
-            # ── Active tasks: sum of in-flight + waiting for this capability ──
+            # ── Active tasks: check multiple sources ─────────────────────
             q_stats = cap_queues.get(cap, {})
             active_tasks = int(q_stats.get("processing", 0)) + int(q_stats.get("waiting", 0))
-            # Also check the master's per-worker current_task via agent queue dict
-            # Fall back to 1 if agent is "busy" and no queue data available
+
+            # Check the queue's per-agent status (tracks busy/current_task)
+            # Agent names in queue: "Worker-Coding", db name: "Worker-Coding"
+            agent_name_key = agent.get("agent_name", "")
+            queue_agent_info = queue_agents.get(agent_name_key, {})
+            queue_agent_status = queue_agent_info.get("status", "idle") if isinstance(queue_agent_info, dict) else "idle"
+            queue_has_task = queue_agent_info.get("current_task") if isinstance(queue_agent_info, dict) else None
+
+            # Also check diagnostics worker_health status
             live_status = cap_statuses.get(cap, agent.get("status", "idle"))
-            if active_tasks == 0 and live_status == "busy":
+
+            # Detect busy from any source
+            is_busy = (
+                live_status == "busy"
+                or queue_agent_status == "busy"
+                or bool(queue_has_task)
+                or agent.get("status") == "busy"
+            )
+            if active_tasks == 0 and is_busy:
                 active_tasks = 1
 
             # ── avgResponseTime from performance_metrics.json (ms) ────────
@@ -467,12 +484,7 @@ def get_agents_metrics():
             )
 
             # ── State: prefer live master data, fall back to DB status ────
-            if live_status == "busy":
-                state = "Executing"
-            elif agent.get("status") == "busy":
-                state = "Executing"
-            else:
-                state = "Idle"
+            state = "Executing" if is_busy else "Idle"
 
             health = "healthy" if agent.get("status") in ("idle", "busy", "active") else "warning"
 
@@ -687,6 +699,7 @@ def get_worker_status():
                 SELECT agent_id, agent_name, capability, status,
                        last_heartbeat, cpu_usage, memory_usage
                 FROM ai_agents
+                WHERE LOWER(capability) != 'gemini'
                 ORDER BY agent_id
             """)
             rows = cur.fetchall()
