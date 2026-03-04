@@ -5,6 +5,7 @@ export default function MiscAgent() {
     <AgentTerminal
       agentName="E.V.E. SYSTEM / MISC"
       nodeId="NODE-MISC-01"
+      showTaskExecution={false}
     />
   );
 }

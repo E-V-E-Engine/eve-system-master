@@ -268,7 +268,7 @@ const TaskExecutionCard = ({ block, isLatest, isLast }) => {
   );
 };
 
-const AgentTerminal = ({ agentName, nodeId }) => {
+const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
   const [logs, setLogs] = useState([]);
   const [heartbeat, setHeartbeat] = useState({ cpu: 0, ram: 0, timestamp: null });
   const [workerStatus, setWorkerStatus] = useState({ workers: [], db_agents: [], queue: {}, reachable: false });
@@ -563,7 +563,7 @@ const AgentTerminal = ({ agentName, nodeId }) => {
       )}
 
       {/* Active Task Execution Panel */}
-      <div className="mb-6 border border-cyan-500/20 rounded bg-[#0a1628] p-4">
+      {showTaskExecution && <div className="mb-6 border border-cyan-500/20 rounded bg-[#0a1628] p-4">
         <div className="flex items-center justify-between mb-3">
           <div className="text-xs text-cyan-400 tracking-widest flex items-center gap-2">
             <Zap size={12} className="text-cyan-400" />
@@ -658,7 +658,7 @@ const AgentTerminal = ({ agentName, nodeId }) => {
             </div>
           </div>
         )}
-      </div>
+      </div>}
 
       {/* Main Layout */}
       <div className="grid grid-cols-4 gap-6">
