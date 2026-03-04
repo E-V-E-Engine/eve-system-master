@@ -606,7 +606,7 @@
    ===================================================================== */
 
 .generated-image {
-  max-width: 100%;
+  max-width: 50%;
   border-radius: 12px;
   margin-top: 8px;
   border: 1px solid rgba(255, 20, 165, 0.25);
@@ -1162,7 +1162,7 @@
 }
 
 .sidebar-signout:hover {
-  color: white;
+  color: var(--text-quart);
 }
 
 /* =====================================================================
