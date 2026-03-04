@@ -40,9 +40,10 @@ def _get_pool() -> ThreadedConnectionPool:
     if _pool is None or _pool.closed:
         db_config = _prepare_db_config()
         _pool = ThreadedConnectionPool(
-            minconn=1,
-            maxconn=10,          # keep well under Aiven's limit
+            minconn=2,
+            maxconn=20,          # keep well under Aiven's limit
             cursor_factory=RealDictCursor,
+            connect_timeout=10,  # fail fast instead of waiting for OS TCP timeout
             **db_config
         )
     return _pool
@@ -264,10 +265,7 @@ def init_database():
                 cursor.execute(f"ALTER TABLE context_data ADD COLUMN {col} {definition}")
                 print(f"   ↳ migrated context_data.{col}")
 
-        # Also allow task_id to be NULL for direct-store summaries
-        cursor.execute("""
-        ALTER TABLE context_data ALTER COLUMN task_id DROP NOT NULL
-        """) if False else None   # psql has no "DROP NOT NULL IF SET" — safe to skip; column is already nullable
+        # task_id is already nullable from the CREATE TABLE above
         print("   ✓ context_data")
 
         # 9. Performance_Metrics
@@ -329,6 +327,19 @@ def init_database():
         )
         """)
         print("   ✓ messages")
+
+        # 13. Master_States (multi-master failover)
+        cursor.execute("""
+        CREATE TABLE IF NOT EXISTS master_states (
+            master_id      VARCHAR(50) PRIMARY KEY,
+            host           VARCHAR(100) DEFAULT 'localhost',
+            port           INTEGER NOT NULL DEFAULT 8001,
+            status         VARCHAR(10) DEFAULT 'standby',
+            is_active      BOOLEAN DEFAULT FALSE,
+            last_heartbeat TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+        """)
+        print("   ✓ master_states")
 
         # Register Master Controller as the default agent
         cursor.execute("""
@@ -905,24 +916,125 @@ def get_system_stats() -> Dict:
         conn.close()
 
 # =============================================================================
-# MASTER FAILOVER COMPATIBILITY
+# MASTER FAILOVER
 # =============================================================================
 
-def register_master(master_id: str, host: str = "localhost", port: int = 8000):
-    print(f"⚠️  Master registration skipped (new schema doesn't use master_states)")
-    return True
+def register_master(master_id: str, host: str = "localhost", port: int = 8001):
+    """Register or update a master instance in the master_states table."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+        INSERT INTO master_states (master_id, host, port, status, is_active, last_heartbeat)
+        VALUES (%s, %s, %s, 'standby', FALSE, CURRENT_TIMESTAMP)
+        ON CONFLICT (master_id) DO UPDATE SET
+            host = EXCLUDED.host,
+            port = EXCLUDED.port,
+            last_heartbeat = CURRENT_TIMESTAMP
+        """, (master_id, host, port))
+        conn.commit()
+        print(f"✅ Master {master_id} registered ({host}:{port})")
+        return True
+    except Exception as e:
+        conn.rollback()
+        print(f"❌ register_master error: {e}")
+        return False
+    finally:
+        cursor.close()
+        conn.close()
+
 
 def update_master_heartbeat(master_id: str, status: str = "active"):
-    pass
+    """Update heartbeat timestamp for a master instance."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+        UPDATE master_states
+        SET last_heartbeat = CURRENT_TIMESTAMP, status = %s
+        WHERE master_id = %s
+        """, (status, master_id))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print(f"⚠️ update_master_heartbeat error: {e}")
+    finally:
+        cursor.close()
+        conn.close()
+
 
 def set_active_master(master_id: str):
-    pass
+    """Promote one master to active and demote all others to standby."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        # Demote all
+        cursor.execute("UPDATE master_states SET is_active = FALSE, status = 'standby'")
+        # Promote the elected one
+        cursor.execute("""
+        UPDATE master_states
+        SET is_active = TRUE, status = 'active', last_heartbeat = CURRENT_TIMESTAMP
+        WHERE master_id = %s
+        """, (master_id,))
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        print(f"⚠️ set_active_master error: {e}")
+    finally:
+        cursor.close()
+        conn.close()
+
 
 def get_active_master() -> Optional[Dict]:
-    return {"master_id": "master-1", "status": "active", "active": True, "last_heartbeat": datetime.now(timezone.utc).isoformat()}
+    """Get the currently active master. Returns dict with master_id, host, port, etc."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+        SELECT master_id, host, port, status, is_active,
+               last_heartbeat::text AS last_heartbeat
+        FROM master_states
+        WHERE is_active = TRUE
+        LIMIT 1
+        """)
+        row = cursor.fetchone()
+        if row:
+            result = dict(row)
+            result['active'] = result.pop('is_active', True)
+            return result
+        return None
+    except Exception as e:
+        print(f"⚠️ get_active_master error: {e}")
+        return None
+    finally:
+        cursor.close()
+        conn.close()
+
 
 def get_all_masters() -> List[Dict]:
-    return [{"master_id": "master-1", "status": "active", "active": True, "last_heartbeat": datetime.now(timezone.utc).isoformat()}]
+    """Get all registered masters with heartbeat info."""
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+        SELECT master_id, host, port, status, is_active,
+               last_heartbeat::text AS last_heartbeat
+        FROM master_states
+        ORDER BY master_id ASC
+        """)
+        rows = cursor.fetchall()
+        result = []
+        for row in rows:
+            d = dict(row)
+            d['active'] = d.pop('is_active', False)
+            result.append(d)
+        return result
+    except Exception as e:
+        print(f"⚠️ get_all_masters error: {e}")
+        return []
+    finally:
+        cursor.close()
+        conn.close()
 
 # =============================================================================
 # AUTO-INITIALIZATION ON MODULE IMPORT

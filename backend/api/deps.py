@@ -1,10 +1,5 @@
-# ==========================================================
-# USED TO CHECK IF EVERY USER REQUEST CONTAINS AUTH TOKEN
-# ==========================================================
-
-
 from fastapi import Depends, HTTPException, Request
-from jose import jwt, JWTError
+from jose import jwt, JWTError, ExpiredSignatureError
 from core.security import SECRET_KEY, ALGORITHM
 from core.database import get_connection
 
@@ -44,6 +39,8 @@ def get_current_user(request: Request):
         finally:
             cur.close()
             con.close()
-            
+
+    except ExpiredSignatureError:
+        raise HTTPException(status_code=401, detail="Token expired — please log in again")
     except JWTError:
         raise HTTPException(status_code=401, detail="Invalid or expired token")

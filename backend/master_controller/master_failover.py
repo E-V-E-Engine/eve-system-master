@@ -40,14 +40,14 @@ class MasterState:
     - last_heartbeat: When did I last check in?
     """
 
-    def __init__(self, master_id: str):
+    def __init__(self, master_id: str, host: str = "localhost", port: int = 8001):
         self.master_id = master_id
         self.is_active = False
         self.last_heartbeat = None
 
-        register_master(master_id)
+        register_master(master_id, host, port)
         self.send_heartbeat()  # Immediate heartbeat to avoid startup timeout
-        print(f"🎯 Master {master_id} initialized and registered")
+        print(f"🎯 Master {master_id} initialized and registered ({host}:{port})")
 
     def become_active(self):
         """Promote this master to ACTIVE — it will now handle all requests."""

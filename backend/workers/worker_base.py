@@ -21,7 +21,7 @@ from typing import Optional, List, Dict
 from threading import Thread
 
 
-load_dotenv()
+
 
 class BaseWorker:
     def __init__(self, worker_id, specialization, port):
@@ -29,10 +29,15 @@ class BaseWorker:
         self.specialization = specialization
         self.port = port
         self.master_host = os.getenv("MASTER_HOST", "localhost")
-        self.master_port = os.getenv("MASTER_PORT", "8000")
+        self.master_port = os.getenv("MASTER_PORT", "8001")
         self.master_url = f"http://{self.master_host}:{self.master_port}"
         self.is_running = False
         self.agent_id = None  # Will be set after registration
+        self._current_status = "idle"  # tracks busy/idle for heartbeats
+        
+        # Internal auth key for master communication
+        self._internal_key = os.getenv("INTERNAL_API_KEY", "")
+        self._internal_headers = {"X-Internal-Key": self._internal_key} if self._internal_key else {}
         
         # Create FastAPI app
         self.app = FastAPI(title=f"E.V.E. Worker - {worker_id}")
@@ -50,27 +55,14 @@ class BaseWorker:
             memory = psutil.virtual_memory()
             memory_percent = memory.percent
             
-            # Temperature (if available)
-            temperature = 0.0
-            try:
-                temps = psutil.sensors_temperatures()
-                if temps:
-                    # Get first available temperature sensor
-                    for name, entries in temps.items():
-                        if entries:
-                            temperature = entries[0].current
-                            break
-            except:
-                temperature = 0.0
-            
+
             return {
                 "cpu": round(cpu_percent, 2),
-                "memory": round(memory_percent, 2),
-                "temperature": round(temperature, 2)
+                "memory": round(memory_percent, 2)
             }
         except Exception as e:
             print(f"⚠️  Hardware stats error: {e}")
-            return {"cpu": 0.0, "memory": 0.0, "temperature": 0.0}
+            return {"cpu": 0.0, "memory": 0.0}
     
     def register_routes(self):
         """Register FastAPI routes with FILE SUPPORT"""
@@ -82,16 +74,20 @@ class BaseWorker:
         
         @self.app.post("/execute")
         async def execute_endpoint(request: TaskRequest):
-            # Pass files to execute_task if they exist
-            if hasattr(self, 'execute_task'):
-                import inspect
-                sig = inspect.signature(self.execute_task)
-                if 'files' in sig.parameters:
-                    return await self.execute_task(request.prompt, files=request.files)
+            self._current_status = "busy"
+            try:
+                # Pass files to execute_task if they exist
+                if hasattr(self, 'execute_task'):
+                    import inspect
+                    sig = inspect.signature(self.execute_task)
+                    if 'files' in sig.parameters:
+                        return await self.execute_task(request.prompt, files=request.files)
+                    else:
+                        return await self.execute_task(request.prompt)
                 else:
-                    return await self.execute_task(request.prompt)
-            else:
-                return {"result": "execute_task not implemented", "success": False}
+                    return {"result": "execute_task not implemented", "success": False}
+            finally:
+                self._current_status = "idle"
         
         @self.app.get("/health")
         async def health_endpoint():
@@ -112,7 +108,7 @@ class BaseWorker:
                 hw_stats = self.get_hardware_stats()
                 
                 response = requests.post(
-                    f"{self.master_url}/register_agent",  # NEW: Uses AI_Agents registry
+                    f"{self.master_url}/register_agent",
                     json={
                         "agent_name": self.worker_id,
                         "capability": self.specialization,
@@ -120,14 +116,15 @@ class BaseWorker:
                         "port": self.port,
                         "hardware_stats": hw_stats
                     },
-                    timeout=30  # Increased from 10s to 30s
+                    headers=self._internal_headers,
+                    timeout=30
                 )
                 
                 if response.status_code == 200:
                     data = response.json()
                     self.agent_id = data.get('agent_id')
                     print(f"✅ Registered successfully! Agent ID: {self.agent_id}")
-                    print(f"   CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}% | Temp: {hw_stats['temperature']}°C")
+                    print(f"   CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}%")
                     return True
                 else:
                     print(f"⚠️ Registration attempt {attempt}/{max_retries} failed: HTTP {response.status_code}")
@@ -147,23 +144,30 @@ class BaseWorker:
         return False
     
     def send_heartbeat(self):
-        """Send heartbeat with hardware metrics every 3 seconds"""
+        """Send heartbeat with hardware metrics every 3 seconds.
+        Also retries registration if it hasn't succeeded yet."""
         while self.is_running:
+            # If not yet registered, retry registration first
+            if self.agent_id is None:
+                if self.register_with_master(max_retries=1, initial_delay=0):
+                    print(f"✅ Late registration succeeded! Agent ID: {self.agent_id}")
+            
             try:
                 hw_stats = self.get_hardware_stats()
                 
                 response = requests.post(
-                    f"{self.master_url}/agent_heartbeat",  # NEW: Updated endpoint
+                    f"{self.master_url}/agent_heartbeat",
                     json={
                         "agent_name": self.worker_id,
-                        "status": "idle",  # Workers report their own status
+                        "status": self._current_status,
                         "hardware_stats": hw_stats
                     },
-                    timeout=30  # Increased from 15s to 30s
+                    headers=self._internal_headers,
+                    timeout=30
                 )
                 
                 if response.status_code == 200:
-                    print(f"💓 Heartbeat | CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}% | Temp: {hw_stats['temperature']}°C")
+                    print(f"💓 Heartbeat | CPU: {hw_stats['cpu']}% | RAM: {hw_stats['memory']}% | Status: {self._current_status}")
                 else:
                     print(f"⚠️  Heartbeat warning: {response.status_code}")
                     
@@ -202,13 +206,12 @@ class BaseWorker:
         print(f"Port: {self.port}")
         print(f"Master: {self.master_url}")
         print(f"File Support: ✅ Enabled")
-        print(f"Hardware Monitor: ✅ Enabled (CPU, RAM, Temp)")
+        print(f"Hardware Monitor: ✅ Enabled (CPU, RAM)")
         print(f"{'='*60}\n")
         
-        # Register with master (stores in AI_Agents table)
-        if not self.register_with_master():
-            print("❌ Failed to register. Exiting...")
-            return
+        # Try to register with master — if it fails, continue anyway
+        # (the heartbeat thread will keep retrying registration)
+        self.register_with_master()
         
         # Start heartbeat thread with hardware monitoring
         self.is_running = True

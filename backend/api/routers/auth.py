@@ -1,3 +1,4 @@
+import os
 from fastapi import APIRouter, HTTPException, Request, Response, Depends
 from core.database import get_connection
 from core.security import hash_password, verify_password, create_access_token
@@ -8,6 +9,13 @@ from schemas.auth import (
     UserResponse,
     MessageResponse
 )
+
+# Cookie security: set COOKIE_SECURE=true in .env for production (HTTPS)
+_COOKIE_SECURE = os.getenv("COOKIE_SECURE", "false").lower() == "true"
+
+# The role value that grants admin access.
+# Change this in one place if you ever rename the role.
+ADMIN_ROLE = "admin"
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -48,7 +56,7 @@ def register(
 
         result = cur.fetchone()
         user_id = result['user_id']
-        role = result['role']
+        role    = result['role']
 
         # Log auth
         cur.execute(
@@ -60,24 +68,24 @@ def register(
 
         # Create session cookie
         token = create_access_token({"sub": str(user_id)})
-        
-       
+
         response.set_cookie(
             key="access_token",
             value=token,
             httponly=True,
-            secure=False,           # False for localhost (HTTP)
-            samesite="lax",        
+            secure=_COOKIE_SECURE,
+            samesite="lax",
             path="/",
             max_age=60 * 60 * 24    # 24 hours
         )
 
         return {
-            "user_id": user_id,
-            "email": data.email,
-            "role": role
+            "user_id":  user_id,
+            "email":    data.email,
+            "role":     role,
+            "is_admin": role == ADMIN_ROLE,   # ← derived from role
         }
-    
+
     except HTTPException:
         con.rollback()
         raise
@@ -115,7 +123,6 @@ def login(
         row = cur.fetchone()
 
         if not row or not verify_password(data.password, row['password_hash']):
-            # Log failed attempt
             if row:
                 cur.execute(
                     "INSERT INTO auth_logs (user_id, auth_status, ip_address) VALUES (%s, %s, %s)",
@@ -125,7 +132,7 @@ def login(
             raise HTTPException(status_code=401, detail="Invalid credentials")
 
         user_id = row['user_id']
-        role = row['role']
+        role    = row['role']
 
         # Log success
         cur.execute(
@@ -135,26 +142,25 @@ def login(
 
         con.commit()
 
-        # Create cookie
         token = create_access_token({"sub": str(user_id)})
-        
-       
+
         response.set_cookie(
             key="access_token",
             value=token,
             httponly=True,
-            secure=False,           # False for localhost (HTTP)
-            samesite="lax",        
+            secure=_COOKIE_SECURE,
+            samesite="lax",
             path="/",
             max_age=60 * 60 * 24    # 24 hours
         )
 
         return {
-            "user_id": user_id,
-            "email": data.email,
-            "role": role
+            "user_id":  user_id,
+            "email":    data.email,
+            "role":     role,
+            "is_admin": role == ADMIN_ROLE,   # ← derived from role
         }
-    
+
     except HTTPException:
         con.rollback()
         raise
@@ -179,12 +185,13 @@ def logout(response: Response):
     response.delete_cookie(
         key="access_token",
         path="/",
-        samesite="lax"  )
+        samesite="lax"
+    )
     return {"message": "Logged out successfully"}
 
 
 # ==========================================================
-# CURRENT USER
+# CURRENT USER  (/auth/me)
 # ==========================================================
 
 @router.get(
@@ -193,7 +200,11 @@ def logout(response: Response):
 )
 def me(user=Depends(get_current_user)):
     """
-    Get current authenticated user
-    user is a dict with {user_id, email, role}
+    Returns the current authenticated user.
+    user is a dict with {user_id, email, role} from get_current_user.
+    We add is_admin here so the frontend never needs to hardcode emails.
     """
-    return user
+    return {
+        **user,
+        "is_admin": user.get("role") == ADMIN_ROLE,   # ← derived from role
+    }

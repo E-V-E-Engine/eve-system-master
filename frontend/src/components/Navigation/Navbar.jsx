@@ -2,7 +2,7 @@
 import "./navbar.css";
 import React, { useState, useEffect, useRef } from "react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
-import { TextAlignJustify, X, LogOut, Settings } from "lucide-react";
+import { TextAlignJustify, X, LogOut, Settings, Power } from "lucide-react";
 import { useAuth } from "../../context/AuthContext";
 import UserProfile from "../UserProfile/UserProfile";
 
@@ -46,6 +46,24 @@ export default function Navbar() {
       navigate("/home");
     } catch (err) {
       console.error("Logout failed:", err);
+    }
+  };
+
+  const handleKillSwitch = async () => {
+    const confirm = window.confirm("🚨 DANGER: Are you sure you want to instantly kill the entire backend system?");
+    if (!confirm) return;
+
+    try {
+      const response = await fetch("http://localhost:8000/api/system/kill", {
+        method: "POST",
+      });
+      if (response.ok) {
+        alert("System shutdown command sent. Backend is now offline.");
+      } else {
+        alert("Failed to send shutdown command.");
+      }
+    } catch (err) {
+      alert("Backend is offline or unreachable.");
     }
   };
 
@@ -143,6 +161,36 @@ export default function Navbar() {
         >
           Dashboard
         </Link>
+
+        {user.email === "ignite.techteam33@gmail.com" && (
+          <>
+            <Link
+              to="/master"
+              className={`nav-link ${active === "/master" ? "active" : ""}`}
+              onClick={() => setMenuOpen(false)}
+            >
+              Master
+            </Link>
+
+            <Link
+              to="/agents"
+              className={`nav-link ${active.includes("/agent") ? "active" : ""}`}
+              onClick={() => setMenuOpen(false)}
+              title="Agent Terminals"
+            >
+              Agents
+            </Link>
+
+            <button
+              type="button"
+              className="nav-link kill-switch-btn"
+              onClick={handleKillSwitch}
+              title="Kill Backend System"
+            >
+              <Power size={18} />
+            </button>
+          </>
+        )}
 
         <div className="user-dropdown" ref={userMenuRef}>
           <button

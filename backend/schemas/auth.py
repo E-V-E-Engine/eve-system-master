@@ -19,6 +19,7 @@ class UserResponse(BaseModel):
     user_id: int
     email: EmailStr
     role: str
+    is_admin: bool = False   # ← added: True when role == 'admin'
 
 
 class MessageResponse(BaseModel):

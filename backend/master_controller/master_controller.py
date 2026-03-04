@@ -1,5 +1,5 @@
 """
-E.V.E. MASTER CONTROLLER v9.5 - "THE ULTIMATE"
+E.V.E. MASTER CONTROLLER v9.6
 - Task Planning: Breaks complex tasks into steps
 - Answer Validation: Checks quality before returning
 - Multi-step Execution: Sequential task handling
@@ -8,12 +8,18 @@ E.V.E. MASTER CONTROLLER v9.5 - "THE ULTIMATE"
 - Health Monitoring: Real-time worker health
 - Task Queue: Async overflow with priority handling
 
-FIXES applied in this version:
-- ResponseCache now wired into /process_message (check before, set after)
-- PerformanceTracker (ML, disk-persistent) replaces PerformanceAnalytics (in-memory)
-- SmartTaskQueue integrated for async worker-busy overflow
-- /diagnostics 'avg_quality' key consistent with AnswerValidator.get_validation_stats()
-- document_parser import path made safe with try/except
+FIXES applied in v9.6:
+- WorkerExecutor now uses httpx.AsyncClient (non-blocking async HTTP calls)
+  Previously used requests.post which blocked the entire event loop for every
+  worker call (10-30s), making all concurrent requests wait.
+- ResponseCache is now USER-SCOPED: user_id included in hash so different
+  users never receive each other's cached responses.
+- DiskFileStorage now auto-cleans files older than FILE_TTL_HOURS (default 24h)
+  on startup, preventing unlimited disk growth.
+- Multi-step context increased from 500 → 2000 chars so step 2+ workers
+  receive enough of the previous result to be useful.
+- INTERNAL_API_KEY missing now logs a loud warning instead of silently
+  leaving the master open to unauthenticated calls.
 """
 import sys, os
 
@@ -27,18 +33,22 @@ for _p in [_HERE, _BACKEND, _PROJECT]:
         sys.path.insert(0, _p)
 # ─────────────────────────────────────────────────────────────────────────────
 
-from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Response
+from fastapi import FastAPI, HTTPException, UploadFile, File, Form, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
+from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.responses import JSONResponse as StarletteJSONResponse
 from datetime import datetime
 from typing import Dict, Optional, List
 import uvicorn
 import asyncio
 import time
-import requests
+import httpx          # async HTTP — replaces blocking requests.post
+import requests       # kept only for non-critical sync paths (registration checks etc.)
 import base64
 import json
 from contextlib import asynccontextmanager
 from groq import Groq
+from openai import OpenAI
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -51,7 +61,8 @@ from core.database import (
     create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
     get_conversation_summaries
 )
-from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY
+from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, CEREBRAS_API_KEY, INTERNAL_API_KEY
+from core.database import register_master as db_register_master
 
 # Master subsystems
 from task_planner import TaskPlanner
@@ -60,6 +71,7 @@ from context_manager import ContextManager, ConversationMemory
 from worker_health_monitor import WorkerHealthMonitor
 from response_cache import ResponseCache
 from performance_tracker import PerformanceTracker          # ML-enhanced, disk-persistent
+from master_failover import MasterState, failover_monitor, should_process_request
 from task_queue import SmartTaskQueue, AgentQueueManager, Priority  # queue system
 
 # ai_router integration — inject shared AgentQueueManager so ai_router's
@@ -99,6 +111,22 @@ class IntelligentRouter:
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.worker_stats: Dict = {}  # lightweight success counters
 
+        # ── Cerebras fallback client (OpenAI-compatible) ─────────────────
+        self.cerebras_client = None
+        self.cerebras_model = "gpt-oss-120b"
+        if CEREBRAS_API_KEY:
+            try:
+                self.cerebras_client = OpenAI(
+                    api_key=CEREBRAS_API_KEY,
+                    base_url="https://api.cerebras.ai/v1",
+                )
+                print("   ✅ Cerebras fallback ready (gpt-oss-120b)")
+            except Exception as e:
+                print(f"   ⚠️  Cerebras init failed: {e}")
+        else:
+            print("   ⚠️  No CEREBRAS_API_KEY — Cerebras fallback disabled")
+        # ────────────────────────────────────────────────────────────────
+
         # Subsystems
         self.planner        = TaskPlanner(groq_api_key)
         self.validator      = AnswerValidator(groq_api_key)
@@ -125,47 +153,74 @@ class IntelligentRouter:
     # ROUTING DECISION
     # -------------------------------------------------------------------------
 
+    def _parse_routing_result(self, raw_content: str) -> dict:
+        """Parse and normalize a routing JSON response from any AI provider."""
+        result = json.loads(raw_content)
+
+        handler     = (result.get("handler") or "worker").lower().strip()
+        worker_type = (result.get("worker_type") or "general").lower().strip()
+        reasoning   = result.get("reasoning") or "AI decision"
+
+        type_aliases = {
+            "code": "coding", "programming": "coding", "development": "coding",
+            "doc": "documentation", "docs": "documentation", "writing": "documentation",
+            "analyze": "analysis", "research": "analysis", "data": "analysis"
+        }
+        worker_type = type_aliases.get(worker_type, worker_type)
+
+        valid_types = {"coding", "documentation", "analysis", "general"}
+        if worker_type not in valid_types:
+            worker_type = "general"
+
+        return {"handler": handler, "worker_type": worker_type, "reasoning": reasoning}
+
     def decide_and_route(self, message: str, files: List[Dict] = None,
                          conversation_history: List[Dict] = None) -> dict:
         """Decide: master answers directly, or route to which worker type?"""
-        if not self.client:
+        if not self.client and not self.cerebras_client:
             return {"handler": "worker", "worker_type": "general", "reasoning": "No AI client"}
 
         print(f"\n🤔 Routing: '{message[:100]}...'")
         prompt = self._build_decision_prompt(message, files, conversation_history)
+        routing_messages = [{"role": "user", "content": prompt}]
 
-        try:
-            response = self.client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=300,
-                temperature=0.2,
-                response_format={"type": "json_object"}
-            )
-            result = json.loads(response.choices[0].message.content)
+        # ── 1. Try Groq (primary) ────────────────────────────────────────
+        if self.client:
+            try:
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=routing_messages,
+                    max_tokens=300,
+                    temperature=0.2,
+                    response_format={"type": "json_object"}
+                )
+                result = self._parse_routing_result(response.choices[0].message.content)
+                print(f"🧠 Decision (Groq): {result['handler'].upper()} / {result['worker_type']}")
+                print(f"   Reason: {result['reasoning']}")
+                return result
+            except Exception as e:
+                print(f"⚠️  Groq routing failed: {e}")
 
-            handler     = (result.get("handler") or "worker").lower().strip()
-            worker_type = (result.get("worker_type") or "general").lower().strip()
-            reasoning   = result.get("reasoning") or "AI decision"
+        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
+        if self.cerebras_client:
+            try:
+                print("   🔄 Trying Cerebras fallback...")
+                response = self.cerebras_client.chat.completions.create(
+                    model=self.cerebras_model,
+                    messages=[{"role": "user", "content": prompt + "\n\nRespond with JSON only."}],
+                    max_tokens=300,
+                    temperature=0.2,
+                )
+                result = self._parse_routing_result(response.choices[0].message.content)
+                print(f"🧠 Decision (Cerebras): {result['handler'].upper()} / {result['worker_type']}")
+                print(f"   Reason: {result['reasoning']}")
+                return result
+            except Exception as e:
+                print(f"⚠️  Cerebras routing failed: {e}")
 
-            type_aliases = {
-                "code": "coding", "programming": "coding", "development": "coding",
-                "doc": "documentation", "docs": "documentation", "writing": "documentation",
-                "analyze": "analysis", "research": "analysis", "data": "analysis"
-            }
-            worker_type = type_aliases.get(worker_type, worker_type)
-
-            valid_types = {"coding", "documentation", "analysis", "general"}
-            if worker_type not in valid_types:
-                worker_type = "general"
-
-            print(f"🧠 Decision: {handler.upper()} / {worker_type}")
-            print(f"   Reason: {reasoning}")
-            return {"handler": handler, "worker_type": worker_type, "reasoning": reasoning}
-
-        except Exception as e:
-            print(f"⚠️  AI decision failed: {e}")
-            return {"handler": "worker", "worker_type": "general", "reasoning": "Fallback"}
+        # ── 3. Keyword fallback (no AI available) ────────────────────────
+        print("⚠️  All AI routing failed — using keyword fallback")
+        return {"handler": "worker", "worker_type": "general", "reasoning": "All AI providers failed"}
 
     def _build_decision_prompt(self, message: str, files, history) -> str:
         file_info    = f"\nFiles: {len(files)} ({', '.join(f.get('filename','').split('.')[-1] for f in files)})" if files else ""
@@ -254,10 +309,11 @@ Respond with JSON:
     def answer_directly(self, message: str, conversation_history: List[Dict] = None,
                          summary_context: str = "") -> str:
         """Answer simple questions directly without workers.
+        Uses Groq (primary) → Cerebras (fallback).
         summary_context is prepended as system-level background so the master
         knows about older conversation clusters even beyond the raw history window.
         """
-        if not self.client:
+        if not self.client and not self.cerebras_client:
             return "I'm offline. Please try again later."
 
         messages = []
@@ -273,16 +329,34 @@ Respond with JSON:
                 messages.append({"role": role, "content": msg['content']})
         messages.append({"role": "user", "content": message})
 
-        try:
-            response = self.client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=messages,
-                max_tokens=800,
-                temperature=0.7
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            return f"I encountered an error: {str(e)[:100]}"
+        # ── 1. Try Groq (primary) ────────────────────────────────────────
+        if self.client:
+            try:
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=messages,
+                    max_tokens=800,
+                    temperature=0.7
+                )
+                return response.choices[0].message.content
+            except Exception as e:
+                print(f"⚠️  Groq answer failed: {e}")
+
+        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
+        if self.cerebras_client:
+            try:
+                print("   🔄 Trying Cerebras fallback for direct answer...")
+                response = self.cerebras_client.chat.completions.create(
+                    model=self.cerebras_model,
+                    messages=messages,
+                    max_tokens=800,
+                    temperature=0.7
+                )
+                return response.choices[0].message.content
+            except Exception as e:
+                print(f"⚠️  Cerebras answer failed: {e}")
+
+        return "I encountered an error with all AI providers. Please try again later."
 
 
 # =============================================================================
@@ -328,17 +402,22 @@ class FileProcessor:
 
 
 # =============================================================================
-# WORKER EXECUTOR
+# WORKER EXECUTOR  — ASYNC (non-blocking)
 # =============================================================================
 
 class WorkerExecutor:
-    """Calls worker HTTP endpoints and handles timeouts/errors."""
+    """
+    Calls worker HTTP endpoints asynchronously using httpx.
+    FIXED: Previously used requests.post (sync) which blocked FastAPI's event
+    loop for the entire duration of every worker call (10-30s), making every
+    concurrent user request wait in line. Now fully async.
+    """
 
     @staticmethod
-    def execute(worker: Dict, message: str, files: List[Dict] = None,
-                context: str = "", timeout: int = 120) -> tuple:
+    async def execute(worker: Dict, message: str, files: List[Dict] = None,
+                      context: str = "", timeout: int = 120) -> tuple:
         """
-        Call worker /execute endpoint.
+        Async call to worker /execute endpoint.
         Returns: (output_text, success, duration_secs, extra_data_dict)
         """
         url     = f"http://{worker['host']}:{worker['port']}/execute"
@@ -351,7 +430,8 @@ class WorkerExecutor:
         start = time.time()
 
         try:
-            resp     = requests.post(url, json=payload, timeout=timeout)
+            async with httpx.AsyncClient(timeout=timeout) as client:
+                resp = await client.post(url, json=payload)
             duration = time.time() - start
 
             if resp.status_code == 200:
@@ -372,7 +452,7 @@ class WorkerExecutor:
             else:
                 return f"Worker error: HTTP {resp.status_code}", False, time.time() - start, {}
 
-        except requests.Timeout:
+        except httpx.TimeoutException:
             return f"Worker timeout after {timeout}s", False, time.time() - start, {}
         except Exception as e:
             return f"Worker error: {str(e)[:100]}", False, time.time() - start, {}
@@ -385,7 +465,68 @@ class WorkerExecutor:
 router:         Optional[IntelligentRouter] = None
 file_processor  = FileProcessor()
 worker_executor = WorkerExecutor()
-_file_storage:  Dict = {}       # in-memory file store for /download
+class DiskFileStorage:
+    """
+    Persist generated files to disk so they survive master restarts.
+    FIXED: Auto-cleans files older than FILE_TTL_HOURS on startup to prevent
+    unlimited disk growth from accumulated PDFs/DOCXs.
+    """
+
+    FILE_TTL_HOURS = 24  # Delete generated files older than this
+
+    def __init__(self, base_dir: str = None):
+        if base_dir is None:
+            base_dir = os.path.join(_BACKEND, "static", "generated_files")
+        self.base_dir = base_dir
+        os.makedirs(self.base_dir, exist_ok=True)
+        self._cleanup_old_files()
+
+    def _cleanup_old_files(self):
+        """Delete file directories older than FILE_TTL_HOURS."""
+        try:
+            cutoff = time.time() - (self.FILE_TTL_HOURS * 3600)
+            removed = 0
+            for entry in os.scandir(self.base_dir):
+                if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                    import shutil
+                    shutil.rmtree(entry.path, ignore_errors=True)
+                    removed += 1
+            if removed:
+                print(f"   🧹 DiskFileStorage: removed {removed} expired file(s) "
+                      f"(older than {self.FILE_TTL_HOURS}h)")
+        except Exception as e:
+            print(f"   ⚠️  DiskFileStorage cleanup error: {e}")
+
+    def store(self, file_id: str, content_b64: str, filename: str, mime_type: str):
+        """Save file content and metadata to disk."""
+        file_dir = os.path.join(self.base_dir, file_id)
+        os.makedirs(file_dir, exist_ok=True)
+        # Save raw binary
+        import base64 as _b64
+        with open(os.path.join(file_dir, filename), "wb") as f:
+            f.write(_b64.b64decode(content_b64))
+        # Save metadata
+        meta = {"filename": filename, "mime_type": mime_type}
+        with open(os.path.join(file_dir, "_meta.json"), "w", encoding="utf-8") as f:
+            json.dump(meta, f)
+
+    def get(self, file_id: str) -> Optional[Dict]:
+        """Read file from disk. Returns {content_bytes, filename, mime_type} or None."""
+        file_dir = os.path.join(self.base_dir, file_id)
+        meta_path = os.path.join(file_dir, "_meta.json")
+        if not os.path.exists(meta_path):
+            return None
+        with open(meta_path, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        file_path = os.path.join(file_dir, meta["filename"])
+        if not os.path.exists(file_path):
+            return None
+        with open(file_path, "rb") as f:
+            content = f.read()
+        return {"content": content, "filename": meta["filename"], "mime_type": meta["mime_type"]}
+
+
+_file_storage = DiskFileStorage()  # disk-persistent file store
 
 
 # =============================================================================
@@ -413,6 +554,15 @@ async def lifespan(app: FastAPI):
     router = IntelligentRouter(GROQ_API_KEY)
     print(f"🧠 AI: {'Active' if router.client else 'Disabled (no GROQ_API_KEY)'}")
 
+    # ── Security warning if INTERNAL_API_KEY is not configured ──────────────
+    if not INTERNAL_API_KEY:
+        print("\n" + "⚠️ " * 20)
+        print("WARNING: INTERNAL_API_KEY is not set in your .env file!")
+        print("The master controller is accepting requests from ANY caller.")
+        print("Set INTERNAL_API_KEY=<random-secret> in backend/.env to lock it down.")
+        print("⚠️ " * 20 + "\n")
+    # ────────────────────────────────────────────────────────────────────────
+
     # ── Bridge ai_router → AgentQueueManager ────────────────────────────────
     # Any queue_task() call inside ai_router will now also enqueue into the
     # per-capability FIFO queues, keeping both systems in sync.
@@ -420,10 +570,24 @@ async def lifespan(app: FastAPI):
         _ai_router.set_agent_queue_manager(router.task_queue)
         print("   🔗 ai_router bridged to AgentQueueManager")
     # ────────────────────────────────────────────────────────────────────────
+    # ── Register this master in DB and start failover monitor ────────────────
+    db_register_master(MASTER_ID, "localhost", MASTER_PORT)
+    _master_state = MasterState(MASTER_ID, "localhost", MASTER_PORT)
+    _failover_task = asyncio.create_task(failover_monitor(_master_state))
+    app.state.master_state = _master_state
+    app.state.failover_task = _failover_task
+    # ────────────────────────────────────────────────────────────────────────
     print(f"\n✅ Master ready at http://{MASTER_HOST}:{MASTER_PORT}")
     print("=" * 60 + "\n")
 
     yield
+
+    # Cancel failover monitor on shutdown
+    _failover_task.cancel()
+    try:
+        await _failover_task
+    except asyncio.CancelledError:
+        pass
 
     print("\n🛑 Shutting down...")
     if router and router.tracker:
@@ -440,15 +604,38 @@ async def lifespan(app: FastAPI):
 # APP
 # =============================================================================
 
-app = FastAPI(title="E.V.E. Master v9.5", version="9.5", lifespan=lifespan)
+app = FastAPI(title="E.V.E. Master v9.6", version="9.6", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://localhost:8000"],
     allow_credentials=True,
-    allow_methods=["*"],
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
+
+# ── Internal API key middleware ──────────────────────────────────────────────
+# If INTERNAL_API_KEY is set in .env, all endpoints except /health and /docs
+# require X-Internal-Key header. If not set, auth is skipped.
+
+class InternalAuthMiddleware(BaseHTTPMiddleware):
+    OPEN_PATHS = {"/health", "/docs", "/openapi.json"}
+
+    async def dispatch(self, request: Request, call_next):
+        if not INTERNAL_API_KEY:
+            return await call_next(request)  # no key configured → skip
+        if request.url.path in self.OPEN_PATHS:
+            return await call_next(request)  # health/docs always open
+        key = request.headers.get("X-Internal-Key", "")
+        if key != INTERNAL_API_KEY:
+            return StarletteJSONResponse(
+                {"error": "Unauthorized — invalid or missing X-Internal-Key"},
+                status_code=401
+            )
+        return await call_next(request)
+
+app.add_middleware(InternalAuthMiddleware)
+# ─────────────────────────────────────────────────────────────────────────────
 
 
 # =============================================================================
@@ -473,17 +660,21 @@ async def process_message(
 
     # Conversation setup
     if not conversation_id:
-        conversation_id = f"{user_id}_{int(time.time())}"
-    create_or_get_conversation(conversation_id, user_id=1)
+        import uuid
+        conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
+    uid_int = int(user_id) if str(user_id).isdigit() else 1
+    create_or_get_conversation(conversation_id, user_id=uid_int)
     user_msg_id = store_message(conversation_id, 'user', message)
 
     # Process file uploads
     file_data, file_context = await file_processor.process_uploads(files or [])
 
     # ── CACHE CHECK ──────────────────────────────────────────────────────────
-    # Only check cache for text-only requests (files bypass cache)
+    # Only check cache for text-only requests (files bypass cache).
+    # Cache is USER-SCOPED: user_id is part of the hash so users never
+    # receive each other's cached responses.
     if not file_data and router:
-        cached_response = router.cache.get(message)
+        cached_response = router.cache.get(message, user_id=user_id)
         if cached_response:
             print("💾 Cache HIT — returning cached response")
             store_message(conversation_id, 'assistant', cached_response)
@@ -550,9 +741,10 @@ async def process_message(
     # ─────────────────────────────────────────────────────────────────────────
 
     # ── CACHE STORE ──────────────────────────────────────────────────────────
-    # Cache successful text responses only (not file results, not retries)
+    # Cache successful text responses only (not file results, not retries).
+    # Scoped to user_id so responses are never shared across users.
     if not file_data and response_text and not extra_data.get("file") and router:
-        router.cache.set(message, response_text)
+        router.cache.set(message, response_text, user_id=user_id)
     # ─────────────────────────────────────────────────────────────────────────
 
     assistant_msg_id = store_message(conversation_id, 'assistant', response_text)
@@ -630,11 +822,22 @@ async def execute_single_step(
     Returns: (response_text, extra_data)
     """
     start_time = time.time()
-    print(f"\n{'─'*60}")
-    print(f"🎯 Step: {step_type.upper()} | {message[:60]}...")
+
+    # ── Rich task-start banner — picked up by frontend AgentTerminal parser ──
+    TASK_ICONS = {
+        "coding": "🔥", "documentation": "📝", "analysis": "📊",
+        "image_generation": "🎨", "general": "🤖",
+    }
+    task_icon = TASK_ICONS.get(step_type, "🤖")
+    task_label = step_type.upper().replace("_", " ")
+    print(f"\n{'='*60}")
+    print(f"{task_icon} {task_label} TASK RECEIVED")
+    print(f"{'='*60}")
+    print(f"Prompt: {message[:300]}")
     print(f"{'─'*60}")
 
-    task_id = create_task(user_id=1, task_desc=message, task_type=step_type, priority=1)
+    uid_int = int(user_id) if str(user_id).isdigit() else 1
+    task_id = create_task(user_id=uid_int, task_desc=message, task_type=step_type, priority=1)
 
     # Stage 1: Context
     print("\n📍 Stage 1: Context Analysis")
@@ -678,28 +881,21 @@ async def execute_single_step(
             worker = None
 
         if worker:
-            # ── Enqueue overflow to per-capability FIFO queue if worker busy ─
-            # AgentQueueManager.enqueue(capability, payload) drops the task into
-            # the correct per-agent-type deque. Any idle worker with that
-            # capability will pick it up automatically (FIFO order, work-stealing).
+            # If the selected worker is busy, fall through to master-brain
             if worker.get('status') == 'busy':
-                queue_id = router.task_queue.enqueue(
-                    capability=step_type,           # routes to the right agent-type queue
-                    payload={"message": message, "task_id": task_id},
-                    priority=Priority.NORMAL
-                )
-                print(f"   📥 Worker busy — queued in [{step_type}] queue as {queue_id[:8]}…")
-                # Fall through to master-brain for immediate response
+                print(f"   ⚠️  Worker {worker['agent_name']} busy — master will answer directly")
                 worker = None
 
         print("\n📍 Stage 3: Execution")
         if worker:
             try:
                 assign_task_to_agent(task_id, worker['agent_id'], order=attempt + 1)
-            except Exception:
-                pass  # PK conflict on retry — non-fatal
+            except Exception as assign_err:
+                # PK conflict on retry is expected — but log unexpected errors
+                if "duplicate key" not in str(assign_err).lower():
+                    print(f"   ⚠️  Task assignment error: {assign_err}")
 
-            response_text, success, duration, extra_data = worker_executor.execute(
+            response_text, success, duration, extra_data = await worker_executor.execute(
                 worker, message, file_data, smart_context
             )
             worker_name = worker['agent_name']
@@ -728,7 +924,10 @@ async def execute_single_step(
         else:
             print(f"   ⚠️  Quality below threshold — retrying")
 
-    print(f"\n   ⏱️  Step total: {time.time() - start_time:.2f}s")
+    total_step = time.time() - start_time
+    status_icon = "✅" if success else "❌"
+    print(f"\n{status_icon} {task_label} task completed by {worker_name} in {total_step:.2f}s")
+    print(f"{'='*60}")
     return response_text, extra_data
 
 
@@ -767,7 +966,7 @@ async def execute_multi_step(
             step_message = (
                 f"Continue from previous step.\n\n"
                 f"Original task: {message}\n\n"
-                f"Previous result:\n{final_response[:500]}...\n\n"
+                f"Previous result:\n{final_response[:2000]}...\n\n"
                 f"Now perform: {step_type}"
             )
 
@@ -784,7 +983,7 @@ async def execute_multi_step(
             if step_extra:
                 final_extra_data = step_extra
 
-        accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:500]}"
+        accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:2000]}"
 
         if not router.planner.should_continue_to_next_step(i, len(steps), step_response):
             print(f"\n⚠️  Halting after step {i + 1} (step indicated failure)")
@@ -854,7 +1053,7 @@ def list_workers():
             "validation_stats": router.validator.get_validation_stats() if router else {},
             "queue_stats": router.task_queue.get_queue_stats() if router else {},
             "performance_insights": router.tracker.get_system_insights() if router else {},
-            "version": "9.5 - The Ultimate"
+            "version": "9.6"
         }
     except Exception as e:
         return {"error": str(e)}
@@ -865,7 +1064,7 @@ def health_check():
     """Simple health check."""
     return {
         "status": "ok",
-        "version": "9.5",
+        "version": "9.6",
         "ai_enabled": (router.client is not None) if router else False,
         "features": {
             "task_planning": True,
@@ -906,7 +1105,7 @@ def get_diagnostics():
             "system_score":    f"{system_score:.1f}/10",
             "system_status":   "excellent" if system_score >= 8.5 else "good" if system_score >= 7 else "degraded",
             "timestamp":       datetime.now().isoformat(),
-            "version":         "9.5 - The Ultimate",
+            "version":         "9.6",
             "worker_health":   health_report,
             "cache":           cache_stats,
             "performance":     perf_insights,
@@ -928,26 +1127,26 @@ def clear_cache():
 
 @app.post("/store_file")
 async def store_file(data: dict):
-    """Store a generated file for later download."""
+    """Store a generated file to disk for later download."""
     file_id = f"file_{int(time.time())}_{abs(hash(data.get('filename', ''))) % 10000}"
-    _file_storage[file_id] = {
-        "content":   data.get("content"),
-        "filename":  data.get("filename"),
-        "mime_type": data.get("mime_type", "application/octet-stream")
-    }
+    _file_storage.store(
+        file_id,
+        data.get("content", ""),
+        data.get("filename", "unknown"),
+        data.get("mime_type", "application/octet-stream")
+    )
     return {"file_id": file_id, "filename": data.get("filename")}
 
 
 @app.get("/download/{file_id}")
 async def download_file(file_id: str):
-    """Download a previously stored file."""
-    if file_id not in _file_storage:
+    """Download a previously stored file from disk."""
+    f = _file_storage.get(file_id)
+    if f is None:
         raise HTTPException(404, "File not found")
 
-    f       = _file_storage[file_id]
-    content = base64.b64decode(f["content"])
     return Response(
-        content=content,
+        content=f["content"],
         media_type=f["mime_type"],
         headers={"Content-Disposition": f'attachment; filename="{f["filename"]}"'}
     )
