@@ -810,6 +810,9 @@ def get_last_n_messages(conversation_id: str, n: int = 10) -> List[Dict]:
 
 def create_or_get_conversation(conversation_id: str, user_id: int = 1) -> str:
     """Create a new conversation or get existing one. Returns conversation_id."""
+    if not conversation_id:
+        import uuid as _uuid
+        conversation_id = f"{user_id}_{_uuid.uuid4().hex[:12]}"
     conn = get_connection()
     cursor = conn.cursor()
     try:

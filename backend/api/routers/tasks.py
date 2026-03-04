@@ -115,6 +115,10 @@ async def send_message(
     global _master_confirmed
     user_id = str(current_user["user_id"])
 
+    # Auto-generate conversation_id if the frontend didn't send one
+    if not conversation_id:
+        conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
+
     def _db_init():
         create_or_get_conversation(conversation_id, int(user_id))
         tid = None
