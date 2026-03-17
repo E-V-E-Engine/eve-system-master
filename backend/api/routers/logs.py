@@ -17,8 +17,11 @@ except ImportError:
     http_requests = None
 
 # Path to subprocess log file — computed here to avoid circular import with main.py
-# logs.py is at backend/api/routers/logs.py → 3 dirname calls = backend/
+# logs.py is at backend/api/routers/logs.py → 2 dirname calls = backend/
 _BACKEND_DIR = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+if os.path.basename(_BACKEND_DIR) != "backend":
+    _BACKEND_DIR = os.path.join(_BACKEND_DIR, "backend")
+
 _SUBPROCESS_LOG_FILE = os.path.join(_BACKEND_DIR, "subprocess_output.log")
 
 # Simple cache for worker-status DB query (refreshed at most every 5s)
@@ -97,31 +100,28 @@ def subprocess_status():
 @router.get("/subprocess-stats")
 def subprocess_stats():
     """Get detailed subprocess capture statistics"""
-    import os
     try:
-        from main import SUBPROCESS_LOG_FILE
-        
-        # Check log file
-        log_file_exists = os.path.exists(SUBPROCESS_LOG_FILE)
+        # Use the module-level path constant (avoids circular import from main)
+        log_file_exists = os.path.exists(_SUBPROCESS_LOG_FILE)
         log_file_size = 0
         log_file_lines = 0
         if log_file_exists:
-            log_file_size = os.path.getsize(SUBPROCESS_LOG_FILE)
+            log_file_size = os.path.getsize(_SUBPROCESS_LOG_FILE)
             try:
-                with open(SUBPROCESS_LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
+                with open(_SUBPROCESS_LOG_FILE, 'r', encoding='utf-8', errors='ignore') as f:
                     log_file_lines = len(f.readlines())
-            except:
+            except Exception:
                 pass
-        
+
         subprocess_logs = get_subprocess_logs(1000)
-        
+
         return {
             "pipe_capture": {
                 "lines_captured": len(subprocess_logs),
                 "sample": subprocess_logs[-3:] if subprocess_logs else []
             },
             "log_file": {
-                "path": SUBPROCESS_LOG_FILE,
+                "path": _SUBPROCESS_LOG_FILE,
                 "exists": log_file_exists,
                 "size_bytes": log_file_size,
                 "lines": log_file_lines
@@ -377,7 +377,9 @@ def _fetch_master_queue() -> tuple:
     if not http_requests:
         return {}, {}
     try:
-        r = http_requests.get("http://localhost:8001/queue/stats", timeout=2)
+        from core.config import INTERNAL_API_KEY
+        headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
+        r = http_requests.get("http://localhost:8001/queue/stats", headers=headers, timeout=2)
         if r.ok:
             data = r.json()
             return data.get("capability_queues", {}), data.get("agents", {})
@@ -391,7 +393,9 @@ def _fetch_master_agent_statuses() -> dict:
     if not http_requests:
         return {}
     try:
-        r = http_requests.get("http://localhost:8001/diagnostics", timeout=2)
+        from core.config import INTERNAL_API_KEY
+        headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
+        r = http_requests.get("http://localhost:8001/diagnostics", headers=headers, timeout=2)
         if r.ok:
             diag = r.json()
             result = {}
@@ -647,8 +651,11 @@ def get_worker_status():
 
     if http_requests:
         try:
+            from core.config import INTERNAL_API_KEY
+            headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
+
             # /list_workers
-            r = http_requests.get(f"{master_url}/list_workers", timeout=2)
+            r = http_requests.get(f"{master_url}/list_workers", headers=headers, timeout=2)
             if r.ok:
                 data = r.json()
                 result["list_workers"] = data
@@ -657,7 +664,7 @@ def get_worker_status():
                 result["performance"] = data.get("performance_insights", {})
 
             # /diagnostics — has worker_health with per-worker status
-            r2 = http_requests.get(f"{master_url}/diagnostics", timeout=2)
+            r2 = http_requests.get(f"{master_url}/diagnostics", headers=headers, timeout=2)
             if r2.ok:
                 diag = r2.json()
                 result["diagnostics"] = diag
@@ -676,7 +683,7 @@ def get_worker_status():
                 result["workers"] = workers_detail
 
             # /queue/stats
-            r3 = http_requests.get(f"{master_url}/queue/stats", timeout=2)
+            r3 = http_requests.get(f"{master_url}/queue/stats", headers=headers, timeout=2)
             if r3.ok:
                 result["queue"] = r3.json()
 

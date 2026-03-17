@@ -90,11 +90,15 @@ def parse_document(filename: str, base64_content: str) -> str:
             except Exception as e:
                 return f"❌ Failed to decode text file: {e}"
 
+    # ── Images ────────────────────────────────────────────────────────────────
+    elif any(file_lower.endswith(ext) for ext in ['.png', '.jpg', '.jpeg', '.webp']):
+        return "[Image Data Attached for AI Vision Analysis]"
+
     # ── Unsupported ───────────────────────────────────────────────────────────
     else:
         return (
             f"⚠️ File type not supported for text extraction: {filename}\n"
-            "(Supported: .docx, .pdf, .txt, .md, .json, .csv, code files)"
+            "(Supported: .docx, .pdf, images, code files, and text files)"
         )
 
 
@@ -122,17 +126,20 @@ def process_uploaded_files(files: list) -> str:
 
         parsed_content = parse_document(filename, base64_content)
 
-        result.append("**Content:**\n```")
-        if len(parsed_content) > MAX_CHARS_PER_FILE:
-            dropped = len(parsed_content) - MAX_CHARS_PER_FILE
-            result.append(parsed_content[:MAX_CHARS_PER_FILE])
-            result.append(
-                f"\n\n... [{dropped:,} characters truncated — upload a smaller file or "
-                f"ask about a specific section]"
-            )
+        if parsed_content == "[Image Data Attached for AI Vision Analysis]":
+            result.append(f"**Content:** {parsed_content}\n")
         else:
-            result.append(parsed_content)
-        result.append("```\n")
+            result.append("**Content:**\n```")
+            if len(parsed_content) > MAX_CHARS_PER_FILE:
+                dropped = len(parsed_content) - MAX_CHARS_PER_FILE
+                result.append(parsed_content[:MAX_CHARS_PER_FILE])
+                result.append(
+                    f"\n\n... [{dropped:,} characters truncated — upload a smaller file or "
+                    f"ask about a specific section]"
+                )
+            else:
+                result.append(parsed_content)
+            result.append("```\n")
 
     return "\n".join(result)
 

@@ -4,9 +4,16 @@ Uses AI to understand conversation flow and select relevant context
 """
 
 from groq import Groq
+from openai import OpenAI
 import json
 from datetime import datetime
 from typing import List, Dict, Optional
+
+try:
+    from core.config import CEREBRAS_API_KEY, GROQ_API_KEY_2
+except ImportError:
+    CEREBRAS_API_KEY = None
+    GROQ_API_KEY_2 = None
 
 
 class ContextManager:
@@ -19,6 +26,18 @@ class ContextManager:
     
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
+
+        # Backup Groq Key2 — activated on rate-limit before Cerebras
+        self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
+
+        self.cerebras_client = None
+        self.cerebras_model = "llama3.1-8b"
+        _cbk = CEREBRAS_API_KEY
+        if _cbk:
+            try:
+                self.cerebras_client = OpenAI(api_key=_cbk, base_url="https://api.cerebras.ai/v1")
+            except Exception:
+                pass
     
     def analyze_context_needs(self, current_message: str, conversation_history: List[Dict],
                                summary_context: str = "") -> Dict:
@@ -45,8 +64,8 @@ class ContextManager:
             response = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=800,
-                temperature=0.2,
+                max_tokens=200,
+                temperature=0.1,
                 response_format={"type": "json_object"}
             )
             
@@ -76,8 +95,60 @@ class ContextManager:
             return context_analysis
             
         except Exception as e:
-            print(f"   ⚠️ Context analysis failed: {str(e)[:100]}")
-            # Even on error, use AI for basic analysis
+            err_str = str(e)
+            print(f"   ⚠️ Context analysis failed: {err_str[:100]}")
+
+            # Tier 2: Backup Groq Key2
+            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+            if is_rate_limit and self.backup_client:
+                try:
+                    print("   🔄 Context manager switching to backup Groq key (Key2)...")
+                    response = self.backup_client.chat.completions.create(
+                        model="llama-3.3-70b-versatile",
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=200,
+                        temperature=0.1,
+                        response_format={"type": "json_object"}
+                    )
+                    result = json.loads(response.choices[0].message.content)
+                    relevant_indices = result.get("relevant_message_indices", [])
+                    relevant_messages = [
+                        conversation_history[int(idx)] for idx in relevant_indices
+                        if 0 <= int(idx) < len(conversation_history)
+                    ]
+                    return {
+                        "is_continuation": result.get("is_continuation", False),
+                        "relevant_messages": relevant_messages,
+                        "context_summary": result.get("context_summary", ""),
+                        "reasoning": result.get("reasoning", "Backup Groq Key2 analysis")
+                    }
+                except Exception as k2_err:
+                    print(f"   ⚠️  Backup key (Key2) context analysis failed: {str(k2_err)[:100]}")
+
+            # Tier 3: Cerebras fallback for context analysis
+            if self.cerebras_client:
+                try:
+                    resp = self.cerebras_client.chat.completions.create(
+                        model=self.cerebras_model,
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=200,
+                        temperature=0.1,
+                    )
+                    result = json.loads(resp.choices[0].message.content)
+                    relevant_indices = result.get("relevant_message_indices", [])
+                    relevant_messages = [
+                        conversation_history[idx] for idx in relevant_indices
+                        if 0 <= idx < len(conversation_history)
+                    ]
+                    return {
+                        "is_continuation": result.get("is_continuation", False),
+                        "relevant_messages": relevant_messages,
+                        "context_summary": result.get("context_summary", ""),
+                        "reasoning": result.get("reasoning", "Cerebras fallback")
+                    }
+                except Exception as c_err:
+                    print(f"   ⚠️ Context Cerebras fallback failed: {c_err}")
+            # Final fallback — treat as new request (safe default)
             return {
                 "is_continuation": False,
                 "relevant_messages": [],
@@ -96,58 +167,23 @@ class ContextManager:
         
         # Format conversation history for AI
         history_text = ""
-        for i, msg in enumerate(history[-10:]):  # Last 10 messages max
+        for i, msg in enumerate(history[-6:]):  # Last 6 messages
             role = msg.get('role', 'unknown')
-            content = msg.get('content', '')[:200]  # Truncate long messages
+            content = msg.get('content', '')[:120]  # Truncate to 120 chars
             history_text += f"\n[{i}] {role.upper()}: {content}"
         
-        prompt = f"""Analyze if the current message needs context from previous conversation. Understand the USER'S INTENT, not just keywords.
+        prompt = f"""Decide if the current message continues the previous conversation or is a new unrelated topic.
 
 CURRENT MESSAGE: "{current_message}"
 {summary_block}
-RECENT CONVERSATION HISTORY:{history_text}
+RECENT HISTORY:{history_text}
 
-YOUR TASK:
-Determine if the current message is CONTINUING the previous conversation or starting something NEW.
+RULES:
+- CONTINUATION: uses "it/this/that", asks follow-up, builds on previous work, references prior discussion
+- NEW REQUEST: completely different topic, no logical link to history
 
-THINK: "Does understanding this message REQUIRE knowing what was discussed before?"
-
-CONTINUATION can be expressed in MANY ways:
-- Using reference words: "it", "this", "that", "them", "above"
-- Implied continuation: "now do X", "also Y", "make it better"
-- Follow-up questions: asking about something previously discussed
-- Requests to modify/enhance: building on previous work
-- Sequential actions: "next step", "after that", "following up"
-- Natural conversation flow: clearly connected to previous topic
-
-NEW REQUEST indicators:
-- Completely different topic
-- Fresh question unrelated to history
-- Explicit new start: "new task", "different question"
-- No logical connection to previous messages
-
-DON'T just look for specific words - UNDERSTAND the intent:
-- "make it faster" = continuation (what's "it"?)
-- "build something fast" = new request (just wants speed)
-- "improve that" = continuation (what's "that"?)
-- "improve my code" = depends on if they shared code before
-- "do the same for X" = continuation (same as what?)
-- "create X" = could be new or continuation - analyze context
-
-RELEVANT MESSAGES:
-- Only include messages that DIRECTLY help understand current request
-- Maximum 5 messages
-- Skip unrelated chatter, greetings, thanks
-- Focus on what's needed to understand "it", "this", "that" references
-- Include both question and answer if both are relevant
-
-Respond with JSON:
-{{
-  "is_continuation": true/false,
-  "relevant_message_indices": [0, 1, 2],
-  "context_summary": "what context is needed and why",
-  "reasoning": "how you determined this"
-}}"""
+Respond with JSON only:
+{{"is_continuation": true/false, "relevant_message_indices": [0,1], "context_summary": "one sentence why", "reasoning": "brief"}}"""
         
         return prompt
     
@@ -176,8 +212,9 @@ Respond with JSON:
                 context_parts.append(f"\n{role.upper()}: {content}")
             context_parts.append(f"\n{'─'*60}")
         
-        # Add current request
-        context_parts.append(f"\n🎯 CURRENT REQUEST:\n{current_message}")
+        # NOTE: Do NOT append current_message here — WorkerExecutor.execute() appends
+        # it as `message` separately so workers receive the focused sub-prompt, not the
+        # global original query.
         
         return "\n".join(context_parts)
     
@@ -231,6 +268,18 @@ class ConversationMemory:
 
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
+        
+        # Backup Groq Key2 — activated on rate-limit before Cerebras
+        self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
+        
+        self.cerebras_client = None
+        self.cerebras_model = "llama3.1-8b"
+        _cbk = CEREBRAS_API_KEY
+        if _cbk:
+            try:
+                self.cerebras_client = OpenAI(api_key=_cbk, base_url="https://api.cerebras.ai/v1")
+            except Exception:
+                pass
 
     # ------------------------------------------------------------------
     # HELPERS
@@ -333,9 +382,35 @@ If it is a new topic:
                 print(f"   🆕 New thread topic: [{new_label}]")
                 return (None, new_label)
         except Exception as e:
-            print(f"   ⚠️  Thread match failed ({e}) — treating as new thread")
-            return (None, self._generate_topic_label(user_message))
+            err_str = str(e)
+            print(f"   ⚠️  Thread match failed: {err_str[:150]}")
 
+            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+            if is_rate_limit and self.backup_client:
+                try:
+                    print("   🔄 Thread matching switching to backup Groq key (Key2)...")
+                    resp = self.backup_client.chat.completions.create(
+                        model="llama-3.3-70b-versatile",
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=100,
+                        temperature=0.1,
+                        response_format={"type": "json_object"}
+                    )
+                    result = json.loads(resp.choices[0].message.content)
+                    if result.get('matched'):
+                        tid   = result.get('thread_id', '')
+                        label = result.get('topic_label', 'general')
+                        print(f"   🔎 Thread matched via Key2: [{label}] (id={tid})")
+                        return (tid, label)
+                    else:
+                        new_label = result.get('topic_label') or self._generate_topic_label(user_message)
+                        print(f"   🆕 New thread topic via Key2: [{new_label}]")
+                        return (None, new_label)
+                except Exception as k2_err:
+                    print(f"   ⚠️  Backup key (Key2) thread match failed: {str(k2_err)[:100]}")
+
+            print(f"   ⚠️  Treating as new thread due to AI failure")
+            return (None, self._generate_topic_label(user_message))
     def _generate_topic_label(self, user_message: str) -> str:
         """Quick (no-AI) fallback: derive a topic label from the first few words."""
         words = user_message.strip().split()
@@ -363,14 +438,13 @@ If it is a new topic:
         )
 
         prompt = f"""{prev_block}LATEST EXCHANGE:
-USER: {user_message[:400]}
-ASSISTANT: {ai_response[:600]}
+USER: {user_message[:250]}
+ASSISTANT: {ai_response[:350]}
 
-Write an updated summary that:
-1. Keeps everything important from the existing summary.
-2. Adds what was asked and answered in the latest exchange.
-3. Is concise (3-6 sentences, plain prose, no bullet points).
-4. Will help the AI understand this topic thread without seeing raw messages.
+Write a concise updated summary (2-4 sentences) that:
+1. Preserves key points from the existing summary.
+2. Captures what was asked and answered in the latest exchange.
+3. Will help the AI understand this topic thread later.
 
 Updated summary:"""
 
@@ -378,12 +452,43 @@ Updated summary:"""
             resp = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=300,
+                max_tokens=200,
                 temperature=0.3
             )
             return resp.choices[0].message.content.strip()
         except Exception as e:
+            err_str = str(e)
+            print(f"   ⚠️  Summary generation failed: {err_str[:150]}")
+
+            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+            if is_rate_limit and self.backup_client:
+                try:
+                    print("   🔄 Summary generation switching to backup Groq key (Key2)...")
+                    resp = self.backup_client.chat.completions.create(
+                        model="llama-3.3-70b-versatile",
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=200,
+                        temperature=0.3
+                    )
+                    print("   ✅ Summary generation via Key2 successful")
+                    return resp.choices[0].message.content.strip()
+                except Exception as k2_err:
+                    print(f"   ⚠️  Backup key (Key2) summary generation failed: {str(k2_err)[:100]}")
+
+            return previous_summary
             print(f"   ⚠️  Summary generation failed: {e}")
+            # Cerebras fallback
+            if self.cerebras_client:
+                try:
+                    c_resp = self.cerebras_client.chat.completions.create(
+                        model=self.cerebras_model,
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=200,
+                        temperature=0.3
+                    )
+                    return c_resp.choices[0].message.content.strip()
+                except Exception as c_err:
+                    print(f"   ⚠️  Summary Cerebras fallback failed: {c_err}")
             return previous_summary  # keep old summary on failure
 
     def update_thread(

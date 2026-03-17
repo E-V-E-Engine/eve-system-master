@@ -68,7 +68,18 @@ pip install -r requirements.txt
 uvicorn main:app --reload
 ```
 
-> **Note:** The backend automatically launches the Master Controller and all workers via `start_system.py`. No need to start them separately.
+> **Note:** The backend `main.py` automatically launches the Master Controller and all workers in the background. If you reload Uvicorn, it automatically restarts the workers too. No need to run `start_system.py` separately.
+
+### LAN Deployment (Multi-Device)
+
+To run the master/backend on one machine and access it from others on your network:
+
+1. **Backend Machine**: Find your local IPv4 address. Run the backend normally (`python start_system.py`). It binds to `0.0.0.0` automatically.
+2. **Frontend Machine (or other devices)**: Create a `.env` file in the `frontend/` directory and set the API URL to the backend machine's IP:
+   ```env
+   VITE_API_URL=http://<BACKEND_IP>:8000
+   ```
+3. Run the frontend (`npm run dev -- --host`) to allow external network access to the React app.
 
 ### Ollama
 
@@ -87,9 +98,11 @@ Make sure the **Ollama desktop app** is running in your system tray before start
 
 - ✅ Multi-worker task routing with AI-powered planning
 - ✅ Conversation memory with thread-level context tracking
+- ✅ **LAN Deployment Ready** — supports distributed processing across multiple machines on a Local Area Network.
 - ✅ **Multi-master failover** — standby master auto-promotes if active dies
 - ✅ **Smart master discovery** — backend auto-routes to the active master via DB
 - ✅ **Master AI fallback** — Groq → Cerebras cascade for routing & direct answers
+- ✅ **Frontend Kill Switch** — safely and instantly terminate the entire backend system directly from the UI.
 - ✅ PDF/DOCX document generation
 - ✅ Image generation (Pollinations API)
 - ✅ File upload and analysis

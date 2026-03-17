@@ -18,7 +18,7 @@ from email.mime.text import MIMEText
 from typing import Dict, Tuple
 
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, field_validator
 
 SMTP_HOST     = os.getenv("SMTP_HOST", "smtp.gmail.com")
 SMTP_PORT     = int(os.getenv("SMTP_PORT", 587))
@@ -103,12 +103,43 @@ def _send_verification_email(to_email: str, otp: str) -> None:
 
 # ── Schemas ────────────────────────────────────────────────────────────────────
 
+def strict_email_validator(v: str) -> str:
+    if v != v.lower():
+        raise ValueError("Email must be entirely lowercase")
+    local_part = v.split('@')[0]
+    if local_part.isdigit():
+        raise ValueError("Email local part cannot be only numbers")
+    # Rule 3: Cannot start with a special character
+    if not local_part[0].isalnum():
+        raise ValueError("Email cannot start with a special character")
+    # Rule 5: Cannot end with a dot
+    if v.endswith('.'):
+        raise ValueError("Email cannot end with a period")
+    # Rule 6: Validate domain structure (must have at least one dot and characters after it)
+    domain_part = v.split('@')[1] if '@' in v else ""
+    if domain_part.endswith('.'):
+        raise ValueError("Email domain cannot end with a period")
+    if '.' not in domain_part or len(domain_part.rsplit('.', 1)[-1]) < 2:
+        raise ValueError("Email domain must have a valid top-level domain (TLD)")
+
+    return v
+
 class SendVerificationRequest(BaseModel):
     email: EmailStr
+
+    @field_validator('email', mode='after')
+    @classmethod
+    def validate_email_strict(cls, v: str) -> str:
+        return strict_email_validator(v)
 
 class VerifyEmailRequest(BaseModel):
     email: EmailStr
     otp: str
+
+    @field_validator('email', mode='after')
+    @classmethod
+    def validate_email_strict(cls, v: str) -> str:
+        return strict_email_validator(v)
 
 
 # ── Routes ─────────────────────────────────────────────────────────────────────

@@ -43,7 +43,7 @@ import uvicorn
 import asyncio
 import time
 import httpx          # async HTTP — replaces blocking requests.post
-import requests       # kept only for non-critical sync paths (registration checks etc.)
+
 import base64
 import json
 from contextlib import asynccontextmanager
@@ -61,7 +61,7 @@ from core.database import (
     create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
     get_conversation_summaries
 )
-from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, CEREBRAS_API_KEY, INTERNAL_API_KEY
+from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, GROQ_API_KEY_2, CEREBRAS_API_KEY, INTERNAL_API_KEY
 from core.database import register_master as db_register_master
 
 # Master subsystems
@@ -110,6 +110,11 @@ class IntelligentRouter:
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.worker_stats: Dict = {}  # lightweight success counters
+
+        # Backup Groq Key2 — activated on 429 before Cerebras
+        self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
+        if self.backup_client:
+            print("   ✅ IntelligentRouter: backup Groq key loaded (Key2)")
 
         # ── Cerebras fallback client (OpenAI-compatible) ─────────────────
         self.cerebras_client = None
@@ -234,11 +239,11 @@ OPTIONS:
 1. MASTER: Simple greetings, casual chat, basic facts answerable without specialized tools.
 2. WORKER: Specialized work —
    - "coding"        → any programming/software task
-   - "documentation" → writing/explaining/reporting
+   - "documentation" → writing/explaining/reporting, OR explicitly generating a PDF / doc file (e.g. "generate a pdf")
    - "analysis"      → research/evaluation/comparison
    - "general"       → other processing tasks
 
-Focus on USER INTENT, not keywords.
+Focus on USER INTENT, not keywords. If the user asks to "generate a pdf" or "create a document", you MUST route to WORKER / "documentation".
 
 Respond with JSON:
 {{"handler": "master|worker", "worker_type": "coding|documentation|analysis|general", "reasoning": "..."}}"""
@@ -329,7 +334,7 @@ Respond with JSON:
                 messages.append({"role": role, "content": msg['content']})
         messages.append({"role": "user", "content": message})
 
-        # ── 1. Try Groq (primary) ────────────────────────────────────────
+        # ── 1. Try Groq primary ───────────────────────────────────────────
         if self.client:
             try:
                 response = self.client.chat.completions.create(
@@ -340,9 +345,25 @@ Respond with JSON:
                 )
                 return response.choices[0].message.content
             except Exception as e:
+                err_str = str(e)
                 print(f"⚠️  Groq answer failed: {e}")
 
-        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
+                # ── 2. Backup Groq Key2 on rate-limit ────────────────────
+                if ("429" in err_str or "rate_limit" in err_str.lower()) and self.backup_client:
+                    try:
+                        print("   🔄 Switching to backup Groq key (Key2) for direct answer...")
+                        response = self.backup_client.chat.completions.create(
+                            model="llama-3.3-70b-versatile",
+                            messages=messages,
+                            max_tokens=800,
+                            temperature=0.7
+                        )
+                        print("   ✅ Backup Groq key (Key2) answered successfully")
+                        return response.choices[0].message.content
+                    except Exception as k2_err:
+                        print(f"   ⚠️  Backup key (Key2) answer failed: {str(k2_err)[:100]}")
+
+        # ── 3. Cerebras last resort ───────────────────────────────────────
         if self.cerebras_client:
             try:
                 print("   🔄 Trying Cerebras fallback for direct answer...")
@@ -364,11 +385,18 @@ Respond with JSON:
 # =============================================================================
 
 class FileProcessor:
-    """Handles file uploads and text extraction."""
+    """Handles file uploads and text extraction with basic security validation."""
 
-    @staticmethod
-    async def process_uploads(files: List[UploadFile]) -> tuple:
-        """Process uploaded files → (file_data list, parsed_text string)."""
+    MAX_FILE_SIZE = 10 * 1024 * 1024  # 10MB
+    ALLOWED_MIME_PREFIXES = (
+        "text/", "image/", 
+        "application/pdf", "application/json", 
+        "application/msword", "application/vnd.openxmlformats"
+    )
+
+    @classmethod
+    async def process_uploads(cls, files: List[UploadFile]) -> tuple:
+        """Process chunked uploaded files → (file_data list, parsed_text string)."""
         if not files:
             return [], ""
 
@@ -377,11 +405,22 @@ class FileProcessor:
 
         for file in files:
             content = await file.read()
+            
+            # Security: Size limit
+            if len(content) > cls.MAX_FILE_SIZE:
+                raise HTTPException(400, f"File {file.filename} exceeds 10MB limit.")
+                
+            # Security: MIME type check (allowlist)
+            ctype = file.content_type or "application/octet-stream"
+            if not any(ctype.startswith(prefix) for prefix in cls.ALLOWED_MIME_PREFIXES):
+                print(f"   ⚠️  Blocked unsupported file type: {ctype} for {file.filename}")
+                raise HTTPException(400, f"Unsupported file type: {ctype}. Please upload text, images, or PDFs.")
+
             b64 = base64.b64encode(content).decode('utf-8')
             file_data.append({
                 "filename": file.filename,
                 "content": b64,
-                "mime_type": file.content_type,
+                "mime_type": ctype,
                 "size": len(content)
             })
 
@@ -407,31 +446,40 @@ class FileProcessor:
 
 class WorkerExecutor:
     """
-    Calls worker HTTP endpoints asynchronously using httpx.
-    FIXED: Previously used requests.post (sync) which blocked FastAPI's event
-    loop for the entire duration of every worker call (10-30s), making every
-    concurrent user request wait in line. Now fully async.
+    Calls worker HTTP endpoints asynchronously using a shared httpx.AsyncClient.
+    FIXED: Previously created a new AsyncClient per call, paying a full TCP+TLS
+    handshake (~50-200ms) on every worker invocation. The shared client reuses
+    keep-alive connections so subsequent calls to the same worker are instant.
     """
+    # Shared client — created once, reused for all worker calls.
+    # Timeout is generous (240s) to accommodate long-running AI vision calls.
+    _client: httpx.AsyncClient = None
+
+    @classmethod
+    def _get_client(cls) -> httpx.AsyncClient:
+        if cls._client is None or cls._client.is_closed:
+            cls._client = httpx.AsyncClient(timeout=240)
+        return cls._client
 
     @staticmethod
     async def execute(worker: Dict, message: str, files: List[Dict] = None,
-                      context: str = "", timeout: int = 120) -> tuple:
+                      context: str = "", timeout: int = 240) -> tuple:
         """
         Async call to worker /execute endpoint.
         Returns: (output_text, success, duration_secs, extra_data_dict)
         """
         url     = f"http://{worker['host']}:{worker['port']}/execute"
         prompt  = f"{context}\n\n{message}" if context else message
-        payload = {"prompt": prompt}
-        if files:
-            payload["files"] = files
-
+        payload = {
+            "prompt": prompt,
+            "files": files or [],
+        }
         print(f"   🔄 Calling {worker['agent_name']} @ {url}...")
         start = time.time()
 
         try:
-            async with httpx.AsyncClient(timeout=timeout) as client:
-                resp = await client.post(url, json=payload)
+            client = WorkerExecutor._get_client()
+            resp = await client.post(url, json=payload, timeout=timeout)
             duration = time.time() - start
 
             if resp.status_code == 200:
@@ -608,8 +656,8 @@ app = FastAPI(title="E.V.E. Master v9.6", version="9.6", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000", "http://localhost:8000"],
-    allow_credentials=True,
+    allow_origins=["*"],           # Internal service — auth enforced by InternalAuthMiddleware
+    allow_credentials=False,       # Must be False when allow_origins is wildcard
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
 )
@@ -664,6 +712,11 @@ async def process_message(
         conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
     uid_int = int(user_id) if str(user_id).isdigit() else 1
     create_or_get_conversation(conversation_id, user_id=uid_int)
+
+    # Fetch history BEFORE storing the current message, so that workers
+    # don't mistakenly receive the full un-split global prompt in their conversational context blocks.
+    history = get_last_n_messages(conversation_id, n=10)
+    
     user_msg_id = store_message(conversation_id, 'user', message)
 
     # Process file uploads
@@ -681,9 +734,6 @@ async def process_message(
             return {"response": cached_response, "conversation_id": conversation_id,
                     "cache_hit": True}
     # ─────────────────────────────────────────────────────────────────────────
-
-    # Conversation history
-    history = get_last_n_messages(conversation_id, n=10)
 
     # ── CONTEXT MEMORY ───────────────────────────────────────────────────────
     # 1. Fetch all stored thread-summaries for this conversation.
@@ -713,7 +763,9 @@ async def process_message(
 
     # ── TASK PLANNING ────────────────────────────────────────────────────────
     print("\n📋 Task Planning")
-    task_plan = router.planner.plan_task(message, file_data)
+    # plan_task() calls Groq (blocking SDK) — offload so heartbeat/diag
+    # requests are not blocked while the AI is thinking.
+    task_plan = await asyncio.to_thread(router.planner.plan_task, message, file_data)
     # ─────────────────────────────────────────────────────────────────────────
 
     # ── EXECUTION ────────────────────────────────────────────────────────────
@@ -731,7 +783,10 @@ async def process_message(
 
         if step_type == "general" and len(message.strip()) < 50 and not file_data:
             print("\n🧠 Simple query — master answering directly")
-            response_text = router.answer_directly(message, history, summary_context)
+            # answer_directly() calls Groq (blocking SDK) — offload to thread pool
+            response_text = await asyncio.to_thread(
+                router.answer_directly, message, history, summary_context
+            )
         else:
             print(f"\n🎯 Single-step: {step_type}")
             response_text, extra_data = await execute_single_step(
@@ -740,14 +795,33 @@ async def process_message(
             )
     # ─────────────────────────────────────────────────────────────────────────
 
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # ── UI/UX OVERRIDE FOR FILE GENERATION ───────────────────────────────────
+    # If a document was generated, we override the returned response_text so
+    # the frontend and DB don't get cluttered with a 10-page essay.
+    # The Answer Validator already scored the full essay inside execute_single_step!
+    if extra_data and "file" in extra_data:
+        file_info = extra_data["file"]
+        import os
+        name_only = os.path.splitext(file_info.get("filename", "Document"))[0].replace('_', ' ')
+        ext = file_info.get("filename", "pdf").split('.')[-1].upper()
+        response_text = f"📄 **Document Ready!**\n\nHere is your generated {ext} on **{name_only}**."
+    # ─────────────────────────────────────────────────────────────────────────
+
     # ── CACHE STORE ──────────────────────────────────────────────────────────
     # Cache successful text responses only (not file results, not retries).
     # Scoped to user_id so responses are never shared across users.
     if not file_data and response_text and not extra_data.get("file") and router:
-        router.cache.set(message, response_text, user_id=user_id)
+        if extra_data.get("validation_passed", True):
+            router.cache.set(message, response_text, user_id=user_id)
+        else:
+            print("   ⚠️  Response failed AI validation — bypassing cache")
     # ─────────────────────────────────────────────────────────────────────────
-
-    assistant_msg_id = store_message(conversation_id, 'assistant', response_text)
+    import json
+    file_data_str = json.dumps(extra_data["file"]) if extra_data and "file" in extra_data else None
+    
+    assistant_msg_id = store_message(conversation_id, 'assistant', response_text, file_data=file_data_str)
 
     # ── UPDATE MEMORY ────────────────────────────────────────────────────────
     # After every response, upsert the correct thread-summary row.
@@ -811,7 +885,8 @@ async def execute_single_step(
     history: List[Dict],
     conversation_id: str,
     user_id: str,
-    summary_context: str = ""
+    summary_context: str = "",
+    validation_task: str = ""   # ← sub-prompt the validator should grade against
 ) -> tuple:
     """
     Full 4-stage pipeline for one task step:
@@ -851,7 +926,9 @@ async def execute_single_step(
     worker_name   = "Master-Controller"
     success       = False
     duration      = 0.0
-    max_retries   = 2
+    max_retries   = 3
+
+    last_validation_reason = ""
 
     for attempt in range(max_retries):
         if attempt > 0:
@@ -881,10 +958,9 @@ async def execute_single_step(
             worker = None
 
         if worker:
-            # If the selected worker is busy, fall through to master-brain
+            # If the selected worker is busy, log it but still assign the task so it queues
             if worker.get('status') == 'busy':
-                print(f"   ⚠️  Worker {worker['agent_name']} busy — master will answer directly")
-                worker = None
+                print(f"   ⏳ Worker {worker['agent_name']} is busy — queueing task...")
 
         print("\n📍 Stage 3: Execution")
         if worker:
@@ -895,8 +971,13 @@ async def execute_single_step(
                 if "duplicate key" not in str(assign_err).lower():
                     print(f"   ⚠️  Task assignment error: {assign_err}")
 
+            # Feed the validation reason back into the worker prompt so it learns from the mistake
+            current_message = message
+            if attempt > 0 and last_validation_reason:
+                current_message += f"\n\n[SYSTEM NOTE: Your previous attempt failed validation. Reason: {last_validation_reason}. Please correct this.]"
+
             response_text, success, duration, extra_data = await worker_executor.execute(
-                worker, message, file_data, smart_context
+                worker, current_message, file_data, smart_context
             )
             worker_name = worker['agent_name']
 
@@ -911,18 +992,49 @@ async def execute_single_step(
 
         # Stage 4: Validation
         print("\n📍 Stage 4: Answer Validation")
-        validation = router.validator.validate_answer(message, response_text, worker_name)
+
+        has_file = bool(extra_data and "file" in extra_data)
+
+        # ── Fast-pass: worker already approved itself OR file was generated ──
+        # Never retry when a file was successfully produced — the user just wants their file.
+        if extra_data.get("validation_passed") is True:
+            print("   ✅ Worker pre-approved (validation_passed=True) — skipping validator")
+            extra_data["validation_passed"] = True
+            break
+
+        if has_file:
+            print("   ✅ File attachment detected — auto-approving (10/10)")
+            extra_data["validation_passed"] = True
+            break
+        # ─────────────────────────────────────────────────────────────────────
+
+        # Validate against the step-specific sub-prompt (validation_task) when available.
+        # This prevents a Coding step being penalized for "not generating a PDF"
+        # when it was only asked to write code.
+        task_for_validation = validation_task if validation_task else message
+        if extra_data.get("image_description"):
+            task_for_validation = (
+                f"[The attached image shows/contains: {extra_data['image_description']}]\n\n"
+                f"User task: {task_for_validation}"
+            )
+            print(f"   🖼️  Image context injected into validator: {extra_data['image_description'][:80]}...")
+
+        validation = router.validator.validate_answer(task_for_validation, response_text, worker_name, has_file=has_file)
 
         quality = validation['quality_score']
         print(f"   Quality: {quality}/10 | Retry: {validation['should_retry']}")
 
+
         router.log_result(worker_name, step_type, success, duration, quality)
 
-        if not validation["should_retry"] or quality >= 6:
-            print("   ✅ Quality accepted")
-            break
+        if validation.get("should_retry", False) or quality < 5:
+            print(f"   ⚠️  Quality below threshold or AI requests retry — retrying")
+            extra_data["validation_passed"] = False
+            last_validation_reason = validation.get("reasoning", "Low quality score")
         else:
-            print(f"   ⚠️  Quality below threshold — retrying")
+            print("   ✅ Quality accepted")
+            extra_data["validation_passed"] = True
+            break
 
     total_step = time.time() - start_time
     status_icon = "✅" if success else "❌"
@@ -960,19 +1072,29 @@ async def execute_multi_step(
         print(f"📍 STEP {i + 1}/{len(steps)}: {step_type.upper()}")
         print(f"{'─'*60}")
 
+        # Extract the specific instruction for this worker generated by the planner
+        step_prompts = task_plan.get("step_prompts", {})
+        sub_prompt = step_prompts.get(step_type, message)
+
         if i == 0:
-            step_message = message
+            step_message = (
+                f"You are step 1 of a multi-step pipeline.\n"
+                f"Your specific task: {sub_prompt}\n\n"
+                f"(For context, the user's overall request was: {message})"
+            )
         else:
             step_message = (
-                f"Continue from previous step.\n\n"
-                f"Original task: {message}\n\n"
-                f"Previous result:\n{final_response[:2000]}...\n\n"
-                f"Now perform: {step_type}"
+                f"You are step {i + 1} of a multi-step pipeline.\n"
+                f"Your specific task: {sub_prompt}\n\n"
+                f"Previous steps output (use this data to complete your task):\n"
+                f"{final_response[:3000]}...\n\n"
+                f"(For context, the user's overall request was: {message})"
             )
 
         step_response, step_extra = await execute_single_step(
             step_type, step_message, file_data,
-            accumulated_ctx, history, conversation_id, user_id, summary_context
+            accumulated_ctx, history, conversation_id, user_id, summary_context,
+            validation_task=sub_prompt   # validator grades this step against its own sub-prompt
         )
 
         if i == 0:
@@ -981,7 +1103,9 @@ async def execute_multi_step(
         else:
             final_response   = f"{final_response}\n\n---\n\n{step_response}"
             if step_extra:
-                final_extra_data = step_extra
+                vp = final_extra_data.get("validation_passed", True) and step_extra.get("validation_passed", True)
+                final_extra_data.update(step_extra)
+                final_extra_data["validation_passed"] = vp
 
         accumulated_ctx += f"\n\nStep {i + 1} ({step_type}):\n{step_response[:2000]}"
 

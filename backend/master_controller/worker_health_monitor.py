@@ -21,7 +21,7 @@ class WorkerHealthMonitor:
 
     def __init__(self):
         self.worker_health: Dict[str, Dict] = {}
-        self.health_threshold = 30   # seconds without heartbeat → unhealthy
+        self.health_threshold = 120  # seconds without heartbeat → unhealthy (tasks can take 60-90s)
         self.failure_threshold = 3   # consecutive failures → dead
         self.monitoring_active = False
         self.monitor_thread = None

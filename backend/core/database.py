@@ -40,8 +40,8 @@ def _get_pool() -> ThreadedConnectionPool:
     if _pool is None or _pool.closed:
         db_config = _prepare_db_config()
         _pool = ThreadedConnectionPool(
-            minconn=1,
-            maxconn=4,           # 4 per process * 6 processes = 24 total (safely under Aiven's 25 limit)
+            minconn=2,
+            maxconn=6,           # 6 per process * 4 processes = 24 total (safely under Aiven's 25 limit)
             cursor_factory=RealDictCursor,
             connect_timeout=10,  # fail fast instead of waiting for OS TCP timeout
             **db_config
@@ -304,9 +304,25 @@ def init_database():
             log_id     SERIAL PRIMARY KEY,
             log_type   VARCHAR(10) NOT NULL,
             message    TEXT NOT NULL,
+            agent_id   INTEGER,
+            timestamp  TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+
+        # Migration: add agent_id and timestamp columns to existing system_logs tables
+        for col, definition in [
+            ("agent_id",  "INTEGER"),
+            ("timestamp", "TIMESTAMP DEFAULT CURRENT_TIMESTAMP"),
+        ]:
+            cursor.execute("""
+            SELECT 1 FROM information_schema.columns
+            WHERE table_name='system_logs' AND column_name=%s
+            """, (col,))
+            if not cursor.fetchone():
+                cursor.execute(f"ALTER TABLE system_logs ADD COLUMN {col} {definition}")
+                print(f"   ↳ migrated system_logs.{col}")
+
         print("   ✓ system_logs")
 
         # 11. Conversations
@@ -328,9 +344,20 @@ def init_database():
             conversation_id VARCHAR(100) REFERENCES conversations(conversation_id),
             role            VARCHAR(20) NOT NULL,
             content         TEXT NOT NULL,
+            file_data       TEXT,
             timestamp       TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
+        
+        # Migration: add file_data column to existing messages tables
+        cursor.execute("""
+        SELECT 1 FROM information_schema.columns
+        WHERE table_name='messages' AND column_name='file_data'
+        """)
+        if not cursor.fetchone():
+            cursor.execute("ALTER TABLE messages ADD COLUMN file_data TEXT")
+            print("   ↳ migrated messages.file_data")
+            
         print("   ✓ messages")
 
         # 13. Master_States (multi-master failover)
@@ -835,10 +862,11 @@ def create_or_get_conversation(conversation_id: str, user_id: int = 1) -> str:
         conn.close()
 
 
-def store_message(conversation_id: str, role: str, content: str) -> Optional[int]:
+def store_message(conversation_id: str, role: str, content: str, file_data: str = None) -> Optional[int]:
     """
     Store a message in the conversation.
     role: 'user' or 'assistant'
+    file_data: JSON string of the attached file (optional)
     Returns message_id or None on failure.
     """
     if not conversation_id or not role or not content:
@@ -846,11 +874,13 @@ def store_message(conversation_id: str, role: str, content: str) -> Optional[int
     conn = get_connection()
     cursor = conn.cursor()
     try:
-        create_or_get_conversation(conversation_id)
+        # NOTE: Do NOT call create_or_get_conversation() here — callers always
+        # do so first with the correct user_id.  Calling it here without user_id
+        # would silently override the FK to user_id=1.
         cursor.execute("""
-        INSERT INTO messages (conversation_id, role, content, timestamp)
-        VALUES (%s, %s, %s, CURRENT_TIMESTAMP) RETURNING message_id
-        """, (conversation_id, role, content))
+        INSERT INTO messages (conversation_id, role, content, file_data, timestamp)
+        VALUES (%s, %s, %s, %s, CURRENT_TIMESTAMP) RETURNING message_id
+        """, (conversation_id, role, content, file_data))
         result = cursor.fetchone()
         conn.commit()
         return result['message_id']

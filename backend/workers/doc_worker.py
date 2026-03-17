@@ -17,6 +17,7 @@ import requests
 import base64
 import asyncio
 import google.generativeai as genai
+from openai import OpenAI
 from worker_base import BaseWorker
 from document_parser import process_uploaded_files
 from file_generator import generate_file
@@ -38,7 +39,7 @@ class DocumentationWorker(BaseWorker):
         try:
             from ollama import Client as _OllamaClient
             if self.ollama_api_key:
-                self.ollama_client = _OllamaClient(timeout=60)
+                self.ollama_client = _OllamaClient(timeout=180)
                 print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
                 print(f"   🔑 OLLAMA_API_KEY configured")
             else:
@@ -65,6 +66,19 @@ class DocumentationWorker(BaseWorker):
         if not self.api_provider:
             raise ValueError("No GROQ_API_KEY found! Documentation worker needs Groq API key.")
 
+        self.cerebras_client = None
+        self.cerebras_model = "llama3.1-8b"
+        cerebras_key = os.getenv("CEREBRAS_API_KEY")
+        if cerebras_key:
+            try:
+                self.cerebras_client = OpenAI(
+                    api_key=cerebras_key,
+                    base_url="https://api.cerebras.ai/v1",
+                )
+                print(f"✅ Cerebras fallback ready (model: {self.cerebras_model})")
+            except Exception as e:
+                print(f"⚠️  Cerebras init failed: {e}")
+
         # Image generation config (Flux model - higher quality)
         self.image_model = "flux"
         self.pollinations_api_key = os.getenv("POLLINATIONS_API_KEY")
@@ -83,7 +97,10 @@ class DocumentationWorker(BaseWorker):
             "generate image", "create image", "generate a image", "create a image",
             "generate an image", "create an image", "make an image", "make a image",
             "draw a", "draw an", "generate img", "create img", "generate pic",
-            "create pic", "generate photo", "create photo", "draw me"
+            "create pic", "generate photo", "create photo", "draw me",
+            "flowchart", "diagram", "chart", "visualize", "sketch", "render",
+            "generate diagram", "create diagram", "generate flowchart", "create flowchart",
+            "make diagram", "make flowchart", "draw diagram", "draw flowchart"
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
     
@@ -106,7 +123,7 @@ class DocumentationWorker(BaseWorker):
             full_prompt = prompt
             if file_content:
                 full_prompt = f"{file_content}\n\n=== User Request ===\n{prompt}"
-            return await self.execute_documentation_task(full_prompt)
+            return await self.execute_documentation_task(full_prompt, files=files)
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
@@ -167,40 +184,58 @@ class DocumentationWorker(BaseWorker):
                 "task_type": "image_generation"
             }
     
-    def detect_file_request(self, prompt: str) -> dict:
-        """Detect if user wants PDF or DOCX file"""
+    async def detect_file_request(self, prompt: str) -> dict:
+        """Detect if user wants PDF or DOCX file and intelligently extract a clean title."""
+        import re
         prompt_lower = prompt.lower()
 
-        # Check for DOCX request FIRST (more specific)
-        docx_keywords = ["docx", "doc file", "word", "generate docx", "create docx", "make docx", "word document", ".docx"]
-        if any(kw in prompt_lower for kw in docx_keywords):
+        # Check for DOCX vs PDF
+        file_type = None
+        if re.search(r'\bword\s*document\b|\bdocx\b', prompt_lower):
+            file_type = "docx"
+        elif re.search(r'\bpdf\b', prompt_lower):
+            file_type = "pdf"
+            
+        if not file_type:
+            return {"type": None, "generate": False, "title": "Document"}
+
+        # Title extraction via LLM for perfect naming
+        title = "Document"
+        if self.client:
+            try:
+                title_prompt = f"""Generate a concise, 1 to 4 word filename for a document based on this user request.
+USER REQUEST: "{prompt}"
+RULES:
+- Return ONLY the filename words, separated by underscores.
+- Do NOT include the file extension (.pdf or .docx).
+- Keep it extremely brief and highly relevant (e.g., "10_CSharp_Questions" or "Bengal_Tigers").
+- No special characters or punctuation, just letters, numbers, and underscores.
+FILENAME:"""
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=[{"role": "user", "content": title_prompt}],
+                    temperature=0.1,
+                    max_tokens=20
+                )
+                generated = response.choices[0].message.content.strip()
+                # Clean up the AI output just in case
+                title = re.sub(r'[^a-zA-Z0-9_]', '', generated.replace(' ', '_'))
+            except Exception as e:
+                print(f"⚠️ Title generation failed, using fallback: {e}")
+                
+                # Fallback extraction if LLM fails
+                stopwords = {"give", "me", "a", "an", "the", "some", "generate", "create", "make", "write", "pdf", "docx", "as"}
+                words = [w for w in re.findall(r'\b[a-zA-Z0-9]+', prompt_lower) if w not in stopwords]
+                if words:
+                    title = "_".join(words[:4]).title()
+            
+        if not title:
             title = "Document"
-            if "on " in prompt_lower:
-                topic = prompt_lower.split("on ")[-1].split()[0:3]
-                title = "_".join(topic).replace(",", "").replace(".", "")
-            elif "about " in prompt_lower:
-                topic = prompt_lower.split("about ")[-1].split()[0:3]
-                title = "_".join(topic).replace(",", "").replace(".", "")
-            return {"type": "docx", "generate": True, "title": title.title()}
+            
+        print(f"📄 Generated document title: {title}")
+        return {"type": file_type, "generate": True, "title": title}
 
-        # Check for PDF request (check after DOCX to avoid conflicts)
-        pdf_keywords = ["pdf", "generate pdf", "create pdf", "make pdf", "generate me a pdf", "create me a pdf", ".pdf"]
-        if any(kw in prompt_lower for kw in pdf_keywords):
-            # Extract title from the topic mentioned
-            title = "AI_Document"  # Default
-            if "on " in prompt_lower:
-                topic = prompt_lower.split("on ")[-1].split()[0:3]
-                title = "_".join(topic).replace(",", "").replace(".", "")
-            elif "about " in prompt_lower:
-                topic = prompt_lower.split("about ")[-1].split()[0:3]
-                title = "_".join(topic).replace(",", "").replace(".", "")
-            else:
-                title = "Document"
-            return {"type": "pdf", "generate": True, "title": title.title()}
-
-        return {"type": None, "generate": False, "title": "Document"}
-
-    async def execute_documentation_task(self, prompt: str):
+    async def execute_documentation_task(self, prompt: str, files: list = None):
         """Execute documentation task using Groq"""
         print(f"\n{'='*60}")
         print(f"📥 DOCUMENTATION TASK RECEIVED")
@@ -210,67 +245,153 @@ class DocumentationWorker(BaseWorker):
         start_time = time.time()
 
         try:
-            full_prompt = f"""You are an expert technical writer and document analyst.
+            # Decide mode: are we ANALYSING uploaded content, or CREATING a new document?
+            has_uploaded_files = bool(files and any(
+                not f.get('mime_type', '').startswith('image/') for f in files
+            ))
 
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted or provide an \"Overview\" of their question
-- Just provide the actual answer they're looking for
-- DO NOT include instructions on how to generate PDFs or documents
-- DO NOT add code examples for PDF generation
-- The system will automatically handle file generation
+            if has_uploaded_files:
+                system_role = """You are an expert document analyst and summariser.
 
-⚠️ LIMITATIONS:
-- I CANNOT access live data, real-time information, or the internet
-- I CANNOT get current sports scores, match data, or recent events
-- My knowledge is from training data (cutoff: mid-2023)
+YOUR TASK:
+The user has uploaded one or more documents. Read the provided file content carefully and fulfil their request (summarise, explain, extract, answer questions, etc.).
 
-When analyzing documents:
-- Extract and present the key information clearly
-- Use proper structure with headings (##, ###)
-- Summarize important sections
-- Be concise and focused
+RESPONSE STANDARDS:
+- Write in clear, professional prose.
+- Use Markdown headers, bullet points, and tables where helpful.
+- Be thorough but concise — every sentence should add value.
+- Do NOT fabricate information not present in the uploaded documents.
+- Do NOT generate a new PDF or document — just answer the user's request in plain Markdown.
 
-When writing documentation:
-- Use clear, professional language
-- Include examples where helpful
-- Use bullet points and numbered lists
-- Add code snippets with proper formatting when relevant
-- Format professionally with clear section headings
+IMPORTANT:
+- Answer DIRECTLY — no preamble like "Sure!", "Certainly!", "Here is your summary".
+- Focus solely on the uploaded content and the user's question."""
+            else:
+                system_role = """You are an elite technical writer and documentation specialist.
+
+CRITICAL MISSION:
+You are generating the ACTUAL contents of a document/PDF.
+DO NOT write "This document outlines...", DO NOT write "The PDF will consist of...", DO NOT write a plan.
+WRITE THE ACTUAL DOCUMENT ITSELF. If the user asks for a flyer, write the text of the flyer. If they ask for a manual, write the actual manual.
+
+RESPONSE STANDARDS:
+- Output raw Markdown. It will be rendered directly into a PDF.
+- Use professional prose appropriate for the requested audience.
+- Structure with headers (##, ###), bullet points, and tables where appropriate.
+- Be comprehensive but efficient — every sentence should add value.
+
+EMBEDDING VISUALS:
+If the user asks for an advertisement, flyer, or visual document, YOU MUST INCLUDE IMAGES.
+To add an image, use this exact Markdown syntax:
+![Description here](https://image.pollinations.ai/prompt/Detailed%20visual%20description%20here?model=flux)
+(Replace spaces with %20 in the URL prompt).
+ALWAYS include at least one relevant, high-quality image URL for marketing materials, ads, or visual guides.
+
+IMPORTANT:
+- Answer DIRECTLY — no preamble, no "Here is your document", no "certainly!".
+- Do NOT include code for PDF generation (like iTextSharp) — the system handles the export automatically."""
+
+            full_prompt = f"""{system_role}
 
 User request: {prompt}"""
 
             result = None
+            img_desc = None   # set when an image was processed via Ollama
 
             # 1. Try Ollama Cloud (primary)
             if self.ollama_client:
                 try:
+                    images_b64 = []
+                    if files:
+                        for f in files:
+                            if f.get('mime_type', '').startswith('image/'):
+                                images_b64.append(f.get('content'))
+                    
+                    message_payload = {"role": "user", "content": full_prompt}
+                    if images_b64:
+                        message_payload["images"] = images_b64
+                        
                     response = self.ollama_client.chat(
                         model=self.ollama_model,
-                        messages=[{"role": "user", "content": full_prompt}]
+                        messages=[message_payload]
                     )
                     result = response.message.content
                     print(f"   ✅ Ollama Cloud ({self.ollama_model}) succeeded")
+                    if images_b64:
+                        # Pass image summary back to master for validator context
+                        img_desc = result.strip().split('\n')[0][:200]
                 except Exception as ollama_err:
+                    img_desc = None
                     print(f"   ⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+
+            # If image files were attached but Ollama failed, don't send to text-only Groq
+            has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
+            if has_images and not result: # Only return this if Ollama failed AND there were images
+                return {
+                    "result": "⚠️ Vision model is currently busy. Please try again in a moment — your image will be analyzed by the AI vision model.",
+                    "success": False,
+                    "execution_time": time.time() - start_time,
+                    "task_type": "documentation"
+                }
 
             # 2. Fallback to Groq
             if not result:
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[{"role": "user", "content": full_prompt}],
-                    temperature=0.3,
-                    max_tokens=2500
-                )
-                result = response.choices[0].message.content
+                try:
+                    response = self.client.chat.completions.create(
+                        model=self.model,
+                        messages=[{"role": "user", "content": full_prompt}],
+                        temperature=0.3,
+                        max_tokens=8000
+                    )
+                    result = response.choices[0].message.content
+                except Exception as groq_err:
+                    err_msg = str(groq_err)
+                    print(f"   ⚠️ Groq generation failed: {err_msg}")
+                    
+                    # 3. Third-layer fallback: Cerebras
+                    if self.cerebras_client:
+                        print(f"   🔄 Attempting Cerebras fallback ({self.cerebras_model})...")
+                        try:
+                            c_response = self.cerebras_client.chat.completions.create(
+                                model=self.cerebras_model,
+                                messages=[{"role": "user", "content": full_prompt}],
+                                temperature=0.3,
+                                max_tokens=8000
+                            )
+                            result = c_response.choices[0].message.content
+                            print("   ✅ Cerebras Cloud succeeded")
+                        except Exception as c_err:
+                            print(f"   ⚠️ Cerebras fallback failed: {c_err}")
+
+                    if not result:
+                        # If it's a rate limit, provide a user-friendly error to prevent continuous retries
+                        if "rate limit" in err_msg.lower() or "429" in err_msg.lower():
+                            return {
+                                "result": f"❌ **API Rate Limit Reached**\n\nThe LLM API (Groq) is currently rate-limited and cannot generate the heavy document right now. Please wait a few minutes and try again.\n\n`Detailed error: {err_msg[:150]}`",
+                                "success": False,
+                                "execution_time": time.time() - start_time,
+                                "task_type": "documentation",
+                                "validation_passed": True # Bypass retry loop to save remaining tokens
+                            }
+                        else:
+                            raise groq_err
             execution_time = time.time() - start_time
 
             print(f"✅ Documentation task completed in {execution_time:.2f}s")
             print(f"Response length: {len(result)} characters\n")
 
-            # Check if file generation is requested
-            file_info = self.detect_file_request(prompt)
+            # Extract ONLY the user's actual message from the assembled prompt.
+            # WorkerExecutor builds: "{context}\n\n{message}"
+            # So the user's intent is always the LAST "\n\n"-delimited block.
+            # This prevents words like "pdf" or "docx" inside an uploaded file's
+            # content from falsely triggering file generation.
+            parts = prompt.strip().rsplit("\n\n", 1)
+            user_request_only = parts[-1].strip() if parts else prompt
+
+            # Additional guard: if files were attached, the user is asking about
+            # the document — not generating a new one. Skip file generation entirely
+            # unless they explicitly wrote "pdf" or "docx" in their OWN message.
+            file_info = await self.detect_file_request(user_request_only)
             print(f"🔍 File detection result: {file_info}")
             
             response_data = {
@@ -279,6 +400,16 @@ User request: {prompt}"""
                 "execution_time": execution_time,
                 "task_type": "documentation"
             }
+
+            # If an image was processed, pass back a brief description for the validator
+            if img_desc:
+                response_data["image_description"] = img_desc
+
+            # Hard guard: if the user UPLOADED files, they are asking about those
+            # files — not requesting a new document to be generated.
+            # Only allow file generation if NO files were attached to the request.
+            if files:
+                file_info["generate"] = False
 
             if file_info["generate"]:
                 try:
@@ -292,6 +423,7 @@ User request: {prompt}"""
                         "content": file_base64,
                         "mime_type": mime_type
                     }
+                    
                     print(f"✅ File generated: {filename}")
                     print(f"✅ File added to response_data with {len(file_base64)} base64 chars")
                 except Exception as e:

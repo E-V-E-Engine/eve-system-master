@@ -10,10 +10,11 @@ export const updateProfile = (data) =>
   });
 
 export const uploadAvatar = async (file) => {
+  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
   const formData = new FormData();
   formData.append("file", file);
 
-  const res = await fetch("http://localhost:8000/api/profile/avatar", {
+  const res = await fetch(`${API_BASE}/api/profile/avatar`, {
     method: "POST",
     credentials: "include",
     body: formData,

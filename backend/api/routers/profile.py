@@ -12,7 +12,7 @@ import shutil
 from pathlib import Path
 from typing import Optional
 
-from fastapi import APIRouter, HTTPException, Depends, UploadFile, File
+from fastapi import APIRouter, HTTPException, Depends, UploadFile, File, Request
 from pydantic import BaseModel
 
 from api.routers.auth import get_current_user
@@ -92,6 +92,7 @@ def write_profile(
 async def upload_avatar(
     file: UploadFile = File(...),
     current_user: dict = Depends(get_current_user),
+    request: Request = None,
 ):
     """
     Upload a new profile picture.
@@ -118,8 +119,12 @@ async def upload_avatar(
     with open(dest, "wb") as f:
         f.write(contents)
 
-
-    pfp_url = f"http://localhost:8000/static/avatars/{filename}"
+    # Generate URL dynamically from request to work in production (not hardcoded localhost)
+    if request:
+        base_url = f"{request.url.scheme}://{request.url.netloc}"
+    else:
+        base_url = "http://localhost:8000"
+    pfp_url = f"{base_url}/static/avatars/{filename}"
 
     from fastapi.concurrency import run_in_threadpool
     row = await run_in_threadpool(update_profile_avatar, user_id, pfp_url)

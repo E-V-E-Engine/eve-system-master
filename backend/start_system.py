@@ -38,8 +38,9 @@ _ACTIVE_LOG_FILE = _LOG_FILE if _PIPE_MODE else _STANDALONE_LOG_FILE
 if not _PIPE_MODE:
     try:
         open(_STANDALONE_LOG_FILE, "w", encoding="utf-8").close()
-    except Exception:
+    except IOError:
         pass
+
 
 def _forward_output(proc, label: str):
     """Read lines from proc.stdout, print to our console AND write to the
@@ -251,10 +252,10 @@ for name, rel in workers:
         **make_popen_kwargs(),
     )
 
-    worker_processes.append(p)
+    label = name.replace(" Worker", "").upper()
+    worker_processes.append({"name": name, "rel": rel, "process": p, "label": label})
     print(f"   {name} PID: {p.pid}")
 
-    label = name.replace(" Worker", "").upper()
     threading.Thread(
         target=_forward_output,
         args=(p, label),
@@ -262,6 +263,31 @@ for name, rel in workers:
     ).start()
 
     time.sleep(4)
+
+def worker_watcher():
+    """Background thread to auto-restart crashed workers"""
+    while True:
+        time.sleep(5)
+        for w in worker_processes:
+            p = w["process"]
+            if p.poll() is not None:
+                print(f"\n⚠️  {w['name']} died (exit code {p.returncode}). Restarting...")
+                script = ROOT_DIR / w["rel"]
+                new_p = subprocess.Popen(
+                    [sys.executable, str(script)],
+                    cwd=str(ROOT_DIR / "workers"),
+                    env=ENV,
+                    **make_popen_kwargs(),
+                )
+                threading.Thread(
+                    target=_forward_output,
+                    args=(new_p, w["label"]),
+                    daemon=True,
+                ).start()
+                w["process"] = new_p
+                print(f"   🔄 Restarted {w['name']} (new PID: {new_p.pid})")
+
+threading.Thread(target=worker_watcher, daemon=True).start()
 
 
 # ─────────────────────────────────────────────────────────────
@@ -300,7 +326,12 @@ except KeyboardInterrupt:
         proc.terminate()
         print(f"   Stopped {mid}")
 
-    for p in worker_processes:
-        p.terminate()
+    for w in worker_processes:
+        p = w["process"]
+        try:
+            p.terminate()
+        except (OSError, AttributeError):
+            pass
 
     print("Stopped")
+

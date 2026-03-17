@@ -22,14 +22,23 @@ async def kill_system():
         
         # Kill all child processes (the master controller and its workers)
         children = current_process.children(recursive=True)
+        # Attempt graceful termination first
         for child in children:
+            try:
+                child.terminate()
+            except Exception:
+                pass
+        
+        # Give them 3 seconds to clean up context, close DB connections, etc
+        gone, alive = psutil.wait_procs(children, timeout=3)
+        
+        # Force kill any survivors
+        for child in alive:
             try:
                 child.kill()
             except Exception:
                 pass
         
-        # Finally, kill this process itself
-        # sys.exit(0) might get caught by uvicorn's error handling, so we use os._exit
         os._exit(0)
         
         return {"status": "success", "message": "System shutdown initiated"}

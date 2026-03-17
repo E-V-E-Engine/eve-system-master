@@ -50,7 +50,7 @@ class CodingWorker(BaseWorker):
         try:
             from ollama import Client as _OllamaClient
             if self.ollama_api_key:
-                self.ollama_client = _OllamaClient(timeout=60)
+                self.ollama_client = _OllamaClient(timeout=180)
                 print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
                 print(f"   🔑 OLLAMA_API_KEY configured")
             else:
@@ -95,7 +95,10 @@ class CodingWorker(BaseWorker):
             "generate image", "create image", "generate a image", "create a image",
             "generate an image", "create an image", "make an image", "make a image",
             "draw a", "draw an", "generate img", "create img", "generate pic",
-            "create pic", "generate photo", "create photo", "draw me"
+            "create pic", "generate photo", "create photo", "draw me",
+            "flowchart", "diagram", "chart", "visualize", "sketch", "render",
+            "generate diagram", "create diagram", "generate flowchart", "create flowchart",
+            "make diagram", "make flowchart", "draw diagram", "draw flowchart"
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
     
@@ -116,7 +119,7 @@ class CodingWorker(BaseWorker):
             if file_content:
                 full_prompt = f"{prompt}\n\n{file_content}"
             
-            return await self.execute_coding_task(full_prompt)
+            return await self.execute_coding_task(full_prompt, files=files)
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
@@ -177,7 +180,7 @@ class CodingWorker(BaseWorker):
                 "task_type": "image_generation"
             }
     
-    async def execute_coding_task(self, prompt: str):
+    async def execute_coding_task(self, prompt: str, files: list = None):
         """Execute coding task using Groq"""
         print(f"\n{'='*60}")
         print(f"🔥 CODING TASK RECEIVED")
@@ -186,25 +189,73 @@ class CodingWorker(BaseWorker):
         
         start_time = time.time()
         
+        system_instruction = """You are an elite senior software engineer and coding assistant. Your responses should be indistinguishable from a world-class developer's work.
+
+RESPONSE STANDARDS:
+- Answer DIRECTLY and COMPLETELY — no preamble, no "certainly!", no meta-commentary
+- For code questions: explain the problem first (1-2 sentences), show the fix, explain WHY it works
+- For code generation: write clean, production-quality code with comments on non-obvious parts
+- Use proper markdown formatting: ```language for all code blocks
+- If there are multiple approaches, briefly mention trade-offs
+- Always point out edge cases or potential bugs the user should be aware of
+- Be concise but thorough — aim for depth over length
+
+CODE QUALITY RULES:
+- Follow language best practices and idioms (PEP8 for Python, etc.)
+- Use meaningful variable names, not single letters
+- Handle errors where appropriate
+- Do NOT generate PDF/document generation code — the backend handles that automatically
+
+FORMAT:
+- Short explanation → Code → Brief why-it-works note (when relevant)
+- Use headers for multi-part answers
+"""
+        full_prompt = f"{system_instruction}\n\nUSER REQUEST:\n{prompt}"
+
         # Use Ollama Cloud (kimi-k2.5:cloud) as primary, Groq as first fallback, NVIDIA as second fallback
         # 1. Try Ollama Cloud
         if self.ollama_client:
             try:
+                images_b64 = []
+                if files:
+                    for f in files:
+                        if f.get('mime_type', '').startswith('image/'):
+                            images_b64.append(f.get('content'))
+                
+                message_payload = {"role": "user", "content": full_prompt}
+                if images_b64:
+                    message_payload["images"] = images_b64
+                    
                 response = self.ollama_client.chat(
                     model=self.ollama_model,
-                    messages=[{"role": "user", "content": prompt}]
+                    messages=[message_payload]
                 )
                 result = response.message.content
                 execution_time = time.time() - start_time
                 print(f"✅ Coding task completed with Ollama Cloud in {execution_time:.2f}s")
-                return {
+                ret = {
                     "result": result,
                     "success": True,
                     "execution_time": execution_time,
                     "task_type": "coding"
                 }
+                if images_b64:
+                    # Send a brief image description back so the master validator knows what was in the image
+                    first_line = result.strip().split('\n')[0][:200]
+                    ret["image_description"] = first_line
+                return ret
             except Exception as ollama_error:
                 print(f"❌ Ollama Cloud failed: {ollama_error}\nTrying Groq fallback...")
+
+        # If image files were attached but Ollama failed, don't send to text-only models
+        has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
+        if has_images:
+            return {
+                "result": "⚠️ Vision model is currently busy. Please try again in a moment — your image will be analyzed by the AI vision model.",
+                "success": False,
+                "execution_time": time.time() - start_time,
+                "task_type": "coding"
+            }
         # 2. Try Groq
         try:
             response = self.client.chat.completions.create(
@@ -212,40 +263,24 @@ class CodingWorker(BaseWorker):
                 messages=[
                     {
                         "role": "system",
-                        "content": """You are an expert programmer.
-
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted
-- Just provide the actual code or answer they're looking for
-
+                        "content": system_instruction + """
 ⚠️ LIMITATIONS:
-- I CANNOT access live data, APIs, or real-time information
-- I CANNOT get current sports scores, weather, or recent events
-- My knowledge is from training data (cutoff: mid-2023)
+- I CANNOT access live data, APIs, or real-time information.
+- My knowledge is from training data (cutoff: mid-2023).
 
 When writing code:
 - Provide well-structured, clean code with proper indentation
 - Include helpful comments explaining key parts
 - Add a brief explanation of how the code works
 - Include example usage when appropriate
-- Handle edge cases and add error handling where needed
-
-When analyzing uploaded code files:
-- Analyze the code carefully
-- Identify bugs, improvements, or optimizations
-- Provide specific, actionable feedback
-- Show corrected code with explanations
-
-Always write production-quality code that is readable and maintainable."""
+- Handle edge cases and add error handling where needed"""
                     },
                     {
                         "role": "user",
                         "content": prompt
                     }
                 ],
-                max_tokens=2000,
+                max_tokens=8000,
                 temperature=0.2
             )
             result = response.choices[0].message.content
@@ -264,10 +299,10 @@ Always write production-quality code that is readable and maintainable."""
                 try:
                     completion = self.nvidia_client.chat.completions.create(
                         model=self.nvidia_model,
-                        messages=[{"role": "user", "content": prompt}],
+                        messages=[{"role": "user", "content": full_prompt}],
                         temperature=0.6,
                         top_p=0.9,
-                        max_tokens=4096,
+                        max_tokens=8000,
                         stream=True
                     )
                     result = ""

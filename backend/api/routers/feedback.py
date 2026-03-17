@@ -40,8 +40,8 @@ def send_feedback(
     current_user: dict = Depends(get_current_user),
 ):
     rating_label = ["", "Poor", "Fair", "Good", "Great", "Excellent"][min(payload.rating, 5)]
-    sent_at      = datetime.now(timezone.utc).strftime("%B %d, %Y &middot; %H:%M UTC")
-    conv         = payload.conversation_id or "&mdash;"
+    sent_at      = datetime.now(timezone.utc).strftime("%B %d, %Y · %H:%M UTC")
+    conv         = payload.conversation_id or "—"
 
     snippet_block = ""
     if payload.ai_message_snippet:

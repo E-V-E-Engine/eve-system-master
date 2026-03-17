@@ -81,11 +81,11 @@ def _get_all_master_urls() -> List[str]:
 
 _master_confirmed = False  # cache: skip health poll after first success
 
-async def wait_for_master(retries: int = 10, delay: float = 1.5) -> bool:
+async def wait_for_master(master_urls: List[str], retries: int = 10, delay: float = 1.5) -> bool:
+    """Poll masters for readiness. Accepts pre-fetched URLs to avoid a second DB query."""
     global _master_confirmed
     if _master_confirmed:
         return True
-    master_urls = await run_in_threadpool(_get_all_master_urls)
     async with httpx.AsyncClient(timeout=3.0) as client:
         for attempt in range(retries):
             for url in master_urls:
@@ -121,22 +121,14 @@ async def send_message(
 
     def _db_init():
         create_or_get_conversation(conversation_id, int(user_id))
-        tid = None
-        try:
-            tid = create_task(
-                user_id=int(user_id),
-                task_desc=message[:500],
-                task_type="general",
-                priority=1,
-            )
-            log_system_event("info", f"Task created: {tid} for user {user_id}")
-        except Exception as e:
-            print(f"⚠️  Could not create task record: {e}")
-        return tid
 
-    task_id = await run_in_threadpool(_db_init)
+    # Fetch master URLs + create conversation record in parallel-ish
+    _, master_urls = await asyncio.gather(
+        run_in_threadpool(_db_init),
+        run_in_threadpool(_get_all_master_urls),
+    )
 
-    master_ready = await wait_for_master(retries=10, delay=1.5)
+    master_ready = await wait_for_master(master_urls, retries=10, delay=1.5)
     if not master_ready:
         await run_in_threadpool(log_system_event, "error", f"No master ready after retries - user {user_id}")
         raise HTTPException(
@@ -167,8 +159,7 @@ async def send_message(
                         ("files", (f.filename, content, f.content_type or "application/octet-stream"))
                     )
 
-            # Try each master (active first, then standbys)
-            master_urls = await run_in_threadpool(_get_all_master_urls)
+            # master_urls already fetched above — reuse (no second DB query)
             last_error = None
 
             for master_url in master_urls:
@@ -189,7 +180,6 @@ async def send_message(
                     # If this wasn't the first (active) master, promote it
                     if master_url != master_urls[0]:
                         print(f"🔄 Failover: {master_urls[0]} → {master_url}")
-                        # Extract master_id from DB to promote
                         def _promote():
                             try:
                                 all_masters = get_all_masters()
@@ -235,27 +225,14 @@ async def send_message(
             ),
         )
     finally:
-        # NOTE: message storage handled by master controller (avoids duplicates)
-
-        if task_id:
-            def _store_result():
-                try:
-                    store_execution_result(
-                        task_id=task_id,
-                        agent_id=1,
-                        output_data=ai_response or "No response",
-                        success=master_success,
-                        execution_time=0.0,
-                    )
-                except Exception as e:
-                    print(f"⚠️  Could not store execution result: {e}")
-            await run_in_threadpool(_store_result)
+        pass
 
     payload = {"response": ai_response, "conversation_id": conversation_id}
     if extra_file:
         payload["file"] = extra_file
 
     return JSONResponse(payload)
+
 
 
 # ─── Fetch conversation history  ────────────────────────────────
@@ -277,6 +254,7 @@ def get_history(
        was already emitted — catches duplicates that differ only in timestamp.
     """
     conn = get_connection()
+    import json
     cur = conn.cursor()
     try:
         cur.execute(
@@ -285,6 +263,7 @@ def get_history(
                 MIN(message_id)  AS message_id,
                 role,
                 content,
+                MAX(file_data)   AS file_data,
                 MIN(timestamp)   AS timestamp
             FROM messages
             WHERE conversation_id = %s
@@ -308,6 +287,18 @@ def get_history(
         normalized = (row["content"] or "").strip()
         if row["role"] == last_role and normalized == last_content:
             continue
+            
+        # Parse file_data string back to dict for the frontend
+        file_data_str = row.get("file_data")
+        if file_data_str:
+            try:
+                row["file"] = json.loads(file_data_str)
+            except Exception:
+                row["file"] = None
+                
+        # Remove raw text column to keep response clean
+        row.pop("file_data", None)
+        
         deduped.append(row)
         last_role = row["role"]
         last_content = normalized
@@ -330,7 +321,7 @@ def list_conversations(current_user: dict = Depends(get_current_user)):
                 c.last_updated,
                 COUNT(DISTINCT m.message_id) AS message_count,
                 (
-                    SELECT content
+                    SELECT COALESCE(NULLIF(TRIM(content), ''), 'File attachment')
                     FROM messages
                     WHERE conversation_id = c.conversation_id
                       AND role = 'user'

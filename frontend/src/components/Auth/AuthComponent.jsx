@@ -16,24 +16,49 @@ import { useAuth } from "../../context/AuthContext";
 
 // ─── Validation helpers ──────────────────────────────────────────────────────
 
-const isValidEmail = (email) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+const isValidEmail = (email) => {
+  if (!email || typeof email !== "string") return false;
+  // Rule 1: Must be entirely lowercase
+  if (email !== email.toLowerCase()) return false;
+  // Rule 2: Basic email shape
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return false;
+  // Rule 3: Local part cannot be only numbers
+  const localPart = email.split("@")[0];
+  if (/^\d+$/.test(localPart)) return false;
+  // Rule 4: Cannot start with a special character (only letters/numbers allowed at start)
+  if (/^[^a-z0-9]/i.test(localPart)) return false;
+  // Rule 5: Cannot contain alias tags (+)
+  if (localPart.includes("+")) return false;
+
+  // Rule 6: Cannot end with a dot or have an empty TLD
+  if (email.endsWith(".")) return false;
+  const parts = email.split("@");
+  if (parts.length === 2) {
+    const domainPart = parts[1];
+    if (domainPart.endsWith(".")) return false;
+    // Basic check for TLD (must have at least one dot in domain and char after it)
+    if (!/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(domainPart)) return false;
+  }
+
+  return true;
+};
 
 const passwordChecks = [
-  { id: "length",    label: "At least 8 characters",          test: (p) => p.length >= 8 },
-  { id: "upper",     label: "One uppercase letter",           test: (p) => /[A-Z]/.test(p) },
-  { id: "lower",     label: "One lowercase letter",           test: (p) => /[a-z]/.test(p) },
-  { id: "number",    label: "One number",                     test: (p) => /\d/.test(p) },
-  { id: "special",   label: "One special character (@$!%*?&)", test: (p) => /[@$!%*?&]/.test(p) },
+  { id: "length", label: "At least 8 characters", test: (p) => p.length >= 8 },
+  { id: "upper", label: "One uppercase letter", test: (p) => /[A-Z]/.test(p) },
+  { id: "lower", label: "One lowercase letter", test: (p) => /[a-z]/.test(p) },
+  { id: "number", label: "One number", test: (p) => /\d/.test(p) },
+  { id: "special", label: "One special character (@$!%*?&)", test: (p) => /[@$!%*?&]/.test(p) },
 ];
 
 function getStrength(password) {
   if (!password) return { score: 0, label: "", color: "" };
   const passed = passwordChecks.filter((c) => c.test(password)).length;
-  if (passed <= 1) return { score: 1, label: "Very weak",  color: "#ef4444" };
-  if (passed === 2) return { score: 2, label: "Weak",       color: "#f97316" };
-  if (passed === 3) return { score: 3, label: "Fair",       color: "#eab308" };
-  if (passed === 4) return { score: 4, label: "Strong",     color: "#22c55e" };
-  return                  { score: 5, label: "Very strong", color: "#10b981" };
+  if (passed <= 1) return { score: 1, label: "Very weak", color: "#ef4444" };
+  if (passed === 2) return { score: 2, label: "Weak", color: "#f97316" };
+  if (passed === 3) return { score: 3, label: "Fair", color: "#eab308" };
+  if (passed === 4) return { score: 4, label: "Strong", color: "#22c55e" };
+  return { score: 5, label: "Very strong", color: "#10b981" };
 }
 
 // ─── Inline validation row ───────────────────────────────────────────────────
@@ -96,7 +121,7 @@ function PasswordStrength({ password }) {
 // ─── ForgotStep1 ─────────────────────────────────────────────────────────────
 
 function ForgotStep1({ onBack, onNext }) {
-  const [email, setEmail]     = useState("");
+  const [email, setEmail] = useState("");
   const [loading, setLoading] = useState(false);
   const [touched, setTouched] = useState(false);
 
@@ -147,7 +172,7 @@ function ForgotStep1({ onBack, onNext }) {
 // ─── ForgotStep2 ─────────────────────────────────────────────────────────────
 
 function ForgotStep2({ email, onBack, onNext }) {
-  const [otp, setOtp]         = useState("");
+  const [otp, setOtp] = useState("");
   const [loading, setLoading] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -197,15 +222,15 @@ function ForgotStep2({ email, onBack, onNext }) {
 // ─── ForgotStep3 ─────────────────────────────────────────────────────────────
 
 function ForgotStep3({ resetToken, onDone }) {
-  const [password, setPassword]     = useState("");
-  const [confirm, setConfirm]       = useState("");
-  const [showPw, setShowPw]         = useState(false);
-  const [showCnf, setShowCnf]       = useState(false);
-  const [loading, setLoading]       = useState(false);
-  const [touched, setTouched]       = useState(false);
+  const [password, setPassword] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [showPw, setShowPw] = useState(false);
+  const [showCnf, setShowCnf] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [touched, setTouched] = useState(false);
 
   const allChecksPassed = passwordChecks.every((c) => c.test(password));
-  const passwordsMatch  = password === confirm;
+  const passwordsMatch = password === confirm;
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -269,8 +294,8 @@ function ForgotStep3({ resetToken, onDone }) {
 // ─── VerifyEmailStep ──────────────────────────────────────────────────────────
 
 function VerifyEmailStep({ email, onBack, onVerified }) {
-  const [otp, setOtp]             = useState("");
-  const [loading, setLoading]     = useState(false);
+  const [otp, setOtp] = useState("");
+  const [loading, setLoading] = useState(false);
   const [resending, setResending] = useState(false);
 
   const handleSubmit = async (e) => {
@@ -348,18 +373,18 @@ function VerifyEmailStep({ email, onBack, onVerified }) {
 // ─── Main AuthComponent ───────────────────────────────────────────────────────
 
 export default function AuthComponent() {
-  const [view, setView]                         = useState("login");
-  const [forgotEmail, setForgotEmail]           = useState("");
+  const [view, setView] = useState("login");
+  const [forgotEmail, setForgotEmail] = useState("");
   const [forgotResetToken, setForgotResetToken] = useState("");
-  const [pendingEmail, setPendingEmail]         = useState("");
-  const [pendingPassword, setPendingPassword]   = useState("");
-  const [showPassword, setShowPassword]         = useState(false);
+  const [pendingEmail, setPendingEmail] = useState("");
+  const [pendingPassword, setPendingPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [showConfirmPassword, setShowConfirmPassword] = useState(false);
-  const [loading, setLoading]                   = useState(false);
-  const [touched, setTouched]                   = useState({ email: false, password: false, confirm: false });
-  const [formData, setFormData]                 = useState({ email: "", password: "", confirmPassword: "" });
-  const [termsAccepted, setTermsAccepted]       = useState(false);
-  const [termsTouched, setTermsTouched]         = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [touched, setTouched] = useState({ email: false, password: false, confirm: false });
+  const [formData, setFormData] = useState({ email: "", password: "", confirmPassword: "" });
+  const [termsAccepted, setTermsAccepted] = useState(false);
+  const [termsTouched, setTermsTouched] = useState(false);
 
   const navigate = useNavigate();
   const { signIn } = useAuth();
@@ -379,8 +404,8 @@ export default function AuthComponent() {
     setTouched({ ...touched, [name === "confirmPassword" ? "confirm" : name]: true });
   };
 
-  const emailOk        = isValidEmail(formData.email);
-  const allPassChecks  = passwordChecks.every((c) => c.test(formData.password));
+  const emailOk = isValidEmail(formData.email);
+  const allPassChecks = passwordChecks.every((c) => c.test(formData.password));
   const passwordsMatch = formData.password === formData.confirmPassword;
 
   const handleSubmit = async (e) => {

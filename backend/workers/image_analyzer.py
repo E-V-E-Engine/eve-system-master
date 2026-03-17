@@ -58,9 +58,10 @@ def analyze_image_content(base64_content: str, user_message: str = "") -> Dict:
             "suggested_worker": "analysis"
         }
     
-    # TEMPORARILY DISABLED - Quota exceeded
-    # TODO: Re-enable when quota resets or get paid tier
-    print("⚠️  Gemini Vision temporarily disabled (quota exceeded)")
+    # Gemini quota exhausted - using fallback routing
+    # Note: Gemini Vision API is currently disabled due to quota limits.
+    # System will route image analysis tasks to Analysis Worker as fallback.
+    print("⚠️  Gemini Vision currently disabled (quota exhausted)")
     return {
         "content_type": "general", 
         "confidence": 0.5,

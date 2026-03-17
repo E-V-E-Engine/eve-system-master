@@ -82,7 +82,10 @@ app = FastAPI(title="E.V.E Backend")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:5173", "http://localhost:3000"],
+    allow_origins=[
+        "http://localhost:5173", "http://localhost:3000", "http://localhost:5174",
+        "http://127.0.0.1:5173", "http://127.0.0.1:3000", "http://127.0.0.1:5174"
+    ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
     allow_headers=["*"],
@@ -141,20 +144,34 @@ def _start_eve_system():
 
     time.sleep(3)
 
-    # ── Guard: don't relaunch if already up (e.g. after uvicorn --reload) ──
-    if _is_eve_already_running():
-        print("\n✅ E.V.E. system already running on port 8001 — skipping relaunch.")
-        # Still start the log-file-reader so /api/logs endpoints have fresh data
-        # even though we didn't launch the subprocess ourselves.
-        def log_file_reader():
-            import time as time_module
-            while True:
-                read_subprocess_log_file()
-                time_module.sleep(0.5)
-        log_thread = threading.Thread(target=log_file_reader, daemon=True)
-        log_thread.start()
-        print("   📝 Log file reader started (tailing subprocess_output.log)")
-        return
+    # ── Restart Logic: clean up old processes on uvicorn --reload ──
+    import psutil
+    killed_any = False
+    
+    for p in psutil.process_iter(['pid', 'name', 'cmdline']):
+        try:
+            cmd = p.info.get('cmdline') or []
+            is_python = "python" in (p.info.get('name') or "").lower()
+            if cmd and is_python and any("start_system.py" in arg for arg in cmd):
+                print(f"\n[RELOAD] Reload detected! Killing old start_system.py (PID {p.info.get('pid')}) and workers...")
+                children = p.children(recursive=True)
+                for child in children:
+                    try:
+                        child.kill()
+                    except psutil.NoSuchProcess:
+                        pass
+                p.kill()
+                killed_any = True
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            pass
+            
+    if killed_any:
+        print("   \u2705 Old E.V.E. processes killed. Waiting 3s for ports to unbind...")
+        time.sleep(3)
+    elif _is_eve_already_running():
+        print("\n\u26a0\ufe0f E.V.E. system already running on port 8001, but couldn't kill it automatically.")
+        # Proceed anyway; the start_system.py will fail gracefully with 'Port 8001 in use'
+    # ─────────────────────────────────────────────────────────────────
 
     project_root = os.path.dirname(os.path.abspath(__file__))
     start_script = os.path.join(project_root, "start_system.py")
@@ -217,7 +234,7 @@ def _start_eve_system():
             import time as time_module
             while True:
                 read_subprocess_log_file()
-                time_module.sleep(0.5)
+                time_module.sleep(2)  # 2s poll — workers heartbeat every 3s so this is sufficient
         
         log_thread = threading.Thread(target=log_file_reader, daemon=True)
         log_thread.start()

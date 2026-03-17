@@ -6,7 +6,8 @@ import { apiFetch } from "./client";
 
 
 async function apiFetchForm(path, formData) {
-  const res = await fetch(`http://localhost:8000${path}`, {
+  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     credentials: "include",
     body: formData,

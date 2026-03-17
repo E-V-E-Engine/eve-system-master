@@ -24,35 +24,31 @@ from document_parser import process_uploaded_files
 
 
 # Shared system prompt for analysis tasks (used by all providers)
-ANALYSIS_SYSTEM_PROMPT = """You are an expert analyst specializing in logical reasoning and structured analysis.
+ANALYSIS_SYSTEM_PROMPT = """You are an elite analyst and strategic advisor operating at a senior consultant level. Your analysis should be indistinguishable from expert professional advice.
 
-CRITICAL RULES:
-- Answer the user's question DIRECTLY without meta-commentary
-- DO NOT say \"You have asked...\" or \"In the context of...\"
-- DO NOT explain what the user wanted or provide an \"Overview\" of their question
-- Just provide the actual analysis they're looking for
+RESPONSE STANDARDS:
+- Answer DIRECTLY with insight — no preamble, no "certainly!", no "you asked about..."
+- Lead with the most important finding or conclusion first
+- Structure complex answers with clear headers and sections
+- Support claims with reasoning and evidence, not vague assertions
+- End with concrete, actionable recommendations where relevant
 
-⚠️ IMPORTANT LIMITATIONS:
-- I CANNOT access live data, real-time information, or the internet
-- I CANNOT get current sports scores, match statistics, or recent events
-- I CANNOT browse websites or access external APIs
-- My knowledge is from training data (cutoff: mid-2023)
-- If asked about recent events, CLEARLY state: \"I cannot access real-time data. My knowledge is limited to information from mid-2023 and earlier.\"
+ANALYSIS QUALITY:
+- Break down ambiguous problems before solving them
+- Present multiple perspectives when comparing options, with clear trade-off analysis
+- Quantify where possible; use ranges when exact data is unavailable
+- Distinguish between facts, inferences, and assumptions
+- Flag risks, limitations, and edge cases proactively
 
-When analyzing:
-- Break down complex problems into clear, manageable parts
-- Use structured formatting with clear sections and headings
-- Provide pros and cons when comparing options
-- Include data-driven insights and evidence-based reasoning
-- Give concrete recommendations with clear justification
-- Highlight risks and considerations when relevant
+FORMATTING:
+- Use **bold** for key terms and conclusions
+- Use bullet lists for comparisons, tables for structured data
+- Keep each section focused — depth over length
+- Summarize findings in 1-2 sentences at the end for complex analysis
 
-When working with uploaded files:
-- Analyze the content systematically
-- Identify patterns, trends, and key information
-- Present findings in a clear, structured format
-
-Be thorough but concise. Focus on actionable insights and clear reasoning."""
+LIMITATIONS (state clearly when relevant):
+- Knowledge cutoff mid-2024; cannot access live data or the internet
+- For time-sensitive data (prices, scores, events), clearly state this limitation"""
 
 # Keywords that indicate an image generation task
 IMAGE_KEYWORDS = [
@@ -78,12 +74,12 @@ class AnalysisWorker(BaseWorker):
         
         # Use Ollama Cloud qwen3-next:80b-cloud as primary, Groq as fallback
         self.ollama_api_key = os.getenv("OLLAMA_API_KEY")
-        self.ollama_model = "qwen3-next:80b-cloud"
+        self.ollama_model = "qwen3.5:397b-cloud"
         self.ollama_client = None
         try:
             from ollama import Client as _OllamaClient
             if self.ollama_api_key:
-                self.ollama_client = _OllamaClient(timeout=60)
+                self.ollama_client = _OllamaClient(timeout=180)
                 print(f"✅ Ollama Cloud API ready (model: {self.ollama_model})")
                 print(f"   🔑 OLLAMA_API_KEY configured")
             else:
@@ -93,6 +89,9 @@ class AnalysisWorker(BaseWorker):
         except Exception as e:
             print(f"⚠️  Ollama Cloud init failed: {e}")
 
+        self.client = None
+        self.model = None
+        self.api_provider = None
         groq_key = os.getenv("GROQ_API_KEY")
         if groq_key:
             try:
@@ -125,7 +124,10 @@ class AnalysisWorker(BaseWorker):
             "generate image", "create image", "generate a image", "create a image",
             "generate an image", "create an image", "make an image", "make a image",
             "draw a", "draw an", "generate img", "create img", "generate pic",
-            "create pic", "generate photo", "create photo", "draw me"
+            "create pic", "generate photo", "create photo", "draw me",
+            "flowchart", "diagram", "chart", "visualize", "sketch", "render",
+            "generate diagram", "create diagram", "generate flowchart", "create flowchart",
+            "make diagram", "make flowchart", "draw diagram", "draw flowchart"
         ]
         return any(phrase in prompt_lower for phrase in generation_phrases)
     
@@ -148,7 +150,7 @@ class AnalysisWorker(BaseWorker):
             if file_content:
                 full_prompt = f"{prompt}\n\n{file_content}"
             
-            return await self.execute_analysis_task(full_prompt)
+            return await self.execute_analysis_task(full_prompt, files=files)
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
@@ -209,7 +211,7 @@ class AnalysisWorker(BaseWorker):
                 "task_type": "image_generation"
             }
     
-    async def execute_analysis_task(self, prompt: str):
+    async def execute_analysis_task(self, prompt: str, files: list = None):
         """Execute analysis/reasoning task — Ollama Cloud primary, Groq fallback"""
         print(f"\n{'='*60}")
         print(f"🧠 ANALYSIS TASK RECEIVED")
@@ -220,21 +222,45 @@ class AnalysisWorker(BaseWorker):
             # 1. Try Ollama Cloud (primary)
             if self.ollama_client:
                 try:
+                    images_b64 = []
+                    if files:
+                        for f in files:
+                            if f.get('mime_type', '').startswith('image/'):
+                                images_b64.append(f.get('content'))
+                    
+                    message_payload = {"role": "user", "content": prompt}
+                    if images_b64:
+                        message_payload["images"] = images_b64
+                        
                     response = self.ollama_client.chat(
                         model=self.ollama_model,
-                        messages=[{"role": "user", "content": prompt}]
+                        messages=[message_payload]
                     )
                     result = response.message.content
                     execution_time = time.time() - start_time
                     print(f"✅ Analysis completed with Ollama Cloud in {execution_time:.2f}s")
-                    return {
+                    ret = {
                         "result": result,
                         "success": True,
                         "execution_time": execution_time,
                         "task_type": "analysis"
                     }
+                    if images_b64:
+                        first_line = result.strip().split('\n')[0][:200]
+                        ret["image_description"] = first_line
+                    return ret
                 except Exception as ollama_err:
                     print(f"⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+
+            # If image files were attached but Ollama failed, don't send images to text-only Groq
+            has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
+            if has_images:
+                return {
+                    "result": "⚠️ Vision model is currently busy processing images. Please try again in a moment — your image will be analyzed by the AI vision model.",
+                    "success": False,
+                    "execution_time": time.time() - start_time,
+                    "task_type": "analysis"
+                }
 
             # 2. Fallback to OpenRouter/Groq
             if self.api_provider == "openrouter":
@@ -245,7 +271,7 @@ class AnalysisWorker(BaseWorker):
                             {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
                             {"role": "user", "content": prompt}
                         ],
-                        max_tokens=2500,
+                        max_tokens=8000,
                         temperature=0.3
                     )
                     result = response.choices[0].message.content
@@ -260,7 +286,7 @@ class AnalysisWorker(BaseWorker):
                                     {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
                                     {"role": "user", "content": prompt}
                                 ],
-                                max_tokens=2500,
+                                max_tokens=8000,
                                 temperature=0.3
                             )
                             result = response.choices[0].message.content
@@ -275,7 +301,7 @@ class AnalysisWorker(BaseWorker):
                         {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
                         {"role": "user", "content": prompt}
                     ],
-                    max_tokens=2500,
+                    max_tokens=8000,
                     temperature=0.3
                 )
                 result = response.choices[0].message.content

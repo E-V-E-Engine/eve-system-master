@@ -3,7 +3,7 @@ from io import BytesIO
 from reportlab.lib.pagesizes import letter
 from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
 from reportlab.lib.units import inch
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak
+from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, Preformatted
 from reportlab.lib.enums import TA_LEFT, TA_CENTER
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
@@ -43,91 +43,131 @@ def markdown_to_text(md_text: str) -> str:
 
 
 def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
-    """Generate PDF from content, returns (file_data, filename)"""
+    """Generate PDF from Markdown content using xhtml2pdf, returns (file_data, filename)"""
+    from xhtml2pdf import pisa
+    import markdown
+    
     buffer = BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=letter,
-                          rightMargin=72, leftMargin=72,
-                          topMargin=72, bottomMargin=18)
+    
+    # 1. Convert markdown to HTML HTML
+    html_body = markdown.markdown(content, extensions=['tables', 'fenced_code'])
+    
+    # 2. Build complete HTML document with gorgeous CSS
+    html_content = f"""
+    <!DOCTYPE html>
+    <html>
+    <head>
+    <meta charset="utf-8">
+    <style>
+        @page {{
+            size: letter portrait;
+            margin: 2cm;
+            @frame footer_frame {{
+                -pdf-frame-content: footer_content;
+                left: 50pt; width: 512pt; top: 772pt; height: 20pt;
+            }}
+        }}
+        body {{
+            font-family: Helvetica, Arial, sans-serif;
+            color: #2c3e50;
+            font-size: 13pt;
+            line-height: 1.6;
+        }}
+        h1 {{
+            color: #1a252f;
+            text-align: center;
+            border-bottom: 2px solid #ecf0f1;
+            padding-bottom: 12px;
+            margin-bottom: 25px;
+            font-size: 24pt;
+        }}
+        h2 {{
+            color: #2980b9;
+            margin-top: 25px;
+            margin-bottom: 15px;
+            font-size: 18pt;
+        }}
+        h3 {{
+            color: #34495e;
+            font-size: 14pt;
+        }}
+        img {{
+            max-width: 100%;
+            display: block;
+            margin: 20px auto;
+            border: 2px solid #ecf0f1;
+        }}
+        p {{
+            margin-bottom: 15px;
+        }}
+        ul, ol {{
+            margin-bottom: 15px;
+            margin-left: 20px;
+        }}
+        li {{
+            margin-bottom: 5px;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }}
+        th, td {{
+            border: 1px solid #bdc3c7;
+            padding: 10px;
+            text-align: left;
+        }}
+        th {{
+            background-color: #ecf0f1;
+        }}
+        pre {{
+            background-color: #f8f9fa;
+            border: 1px solid #e9ecef;
+            padding: 15px;
+            font-family: Courier, monospace;
+            font-size: 11pt;
+            white-space: pre-wrap;
+        }}
+        .title-block {{
+            margin-bottom: 30px;
+        }}
+    </style>
+    </head>
+    <body>
+        <div id="footer_content" style="text-align:center; font-size:10pt; color:#7f8c8d;">
+            E.V.E. System - Generated Document | Page <pdf:pagenumber>
+        </div>
+        
+        <div class="title-block">
+            <h1>{title.replace('_', ' ')}</h1>
+        </div>
+        
+        {html_body}
+    </body>
+    </html>
+    """
 
-    styles = getSampleStyleSheet()
+    # 3. Generate PDF
+    # Custom fetcher to bypass Pollinations 403 blocking default python user-agents
+    def custom_fetcher(url, basepath=None):
+        import requests
+        if url.startswith('http'):
+            try:
+                headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+                response = requests.get(url, headers=headers, timeout=10)
+                if response.status_code == 200:
+                    return dict(string=response.content, mime_type=response.headers.get('content-type', ''))
+            except Exception as e:
+                print(f"⚠️ Failed to fetch image {url}: {e}")
+        # Let pisa handle local files
+        return None
 
-    # Custom styles
-    title_style = ParagraphStyle(
-        'CustomTitle',
-        parent=styles['Heading1'],
-        fontSize=24,
-        spaceAfter=30,
-        alignment=TA_CENTER,
-        textColor='#2c3e50'
-    )
-
-    heading_style = ParagraphStyle(
-        'CustomHeading',
-        parent=styles['Heading2'],
-        fontSize=16,
-        spaceAfter=12,
-        spaceBefore=20,
-        textColor='#34495e'
-    )
-
-    normal_style = ParagraphStyle(
-        'CustomNormal',
-        parent=styles['Normal'],
-        fontSize=11,
-        spaceAfter=10,
-        leading=14,
-        textColor='#2c3e50'
-    )
-
-    # Build story
-    story = []
-    story.append(Paragraph(title, title_style))
-    story.append(Spacer(1, 0.2 * inch))
-
-    # Convert markdown-style content to paragraphs
-    lines = content.split('\n')
-    current_paragraph = ''
-
-    for line in lines:
-        line = line.strip()
-        if not line:
-            if current_paragraph:
-                # Clean up markdown
-                clean = current_paragraph.replace('**', '').replace('*', '').replace('`', '')
-                story.append(Paragraph(clean, normal_style))
-                story.append(Spacer(1, 6))
-                current_paragraph = ''
-            continue
-
-        if line.startswith('#'):
-            if current_paragraph:
-                clean = current_paragraph.replace('**', '').replace('*', '').replace('`', '')
-                story.append(Paragraph(clean, normal_style))
-                story.append(Spacer(1, 6))
-                current_paragraph = ''
-            # Header
-            header_text = line.lstrip('#').strip().replace('**', '').replace('*', '')
-            story.append(Paragraph(header_text, heading_style))
-            story.append(Spacer(1, 6))
-        elif line.startswith('-') or line.startswith('*') or line.startswith('1.'):
-            if current_paragraph:
-                clean = current_paragraph.replace('**', '').replace('*', '').replace('`', '')
-                story.append(Paragraph(clean, normal_style))
-                story.append(Spacer(1, 6))
-                current_paragraph = ''
-            bullet = line.lstrip('-*0123456789.').strip()
-            clean = bullet.replace('**', '').replace('*', '').replace('`', '')
-            story.append(Paragraph(f'• {clean}', normal_style))
-        else:
-            current_paragraph += ' ' + line if current_paragraph else line
-
-    if current_paragraph:
-        clean = current_paragraph.replace('**', '').replace('*', '').replace('`', '')
-        story.append(Paragraph(clean, normal_style))
-
-    doc.build(story)
+    pisa_status = pisa.CreatePDF(html_content, dest=buffer, link_callback=custom_fetcher)
+    
+    if pisa_status.err:
+        print("❌ Error generating PDF with xhtml2pdf")
+        
     buffer.seek(0)
-
     filename = f"{title.replace(' ', '_')[:30]}.pdf"
     return buffer, filename
 

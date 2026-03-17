@@ -54,7 +54,8 @@ export default function Navbar() {
     if (!confirm) return;
 
     try {
-      const response = await fetch("http://localhost:8000/api/system/kill", {
+      const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+      const response = await fetch(`${API_BASE}/api/system/kill`, {
         method: "POST",
       });
       if (response.ok) {
@@ -80,11 +81,11 @@ export default function Navbar() {
 
   const AvatarBadge = ({ size = 28 }) => {
     const [imgError, setImgError] = useState(false);
-    const BACKEND = "http://localhost:8000";
+    const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
     const resolveUrl = (url) => {
       if (!url) return null;
       if (url.startsWith("http")) return url;
-      return `${BACKEND}${url}`;
+      return `${API_BASE}${url}`;
     };
 
     if (profile?.pfp_url && !imgError) {

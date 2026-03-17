@@ -313,7 +313,8 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
 
   const fetchWorkerStatus = useCallback(async () => {
     try {
-      const res = await fetch("http://localhost:8000/api/logs/worker-status");
+      const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+      const res = await fetch(`${API_BASE}/api/logs/worker-status`);
       if (res.ok) {
         const data = await res.json();
         setWorkerStatus(data);
@@ -328,7 +329,8 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
     setSseStatus("connecting");
     setLogs([]);
 
-    const url = `http://localhost:8000/api/logs/stream?agent=${encodeURIComponent(agentTag)}&limit=500`;
+    const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+    const url = `${API_BASE}/api/logs/stream?agent=${encodeURIComponent(agentTag)}&limit=500`;
     const source = new EventSource(url);
 
     source.onopen = () => setSseStatus("connected");

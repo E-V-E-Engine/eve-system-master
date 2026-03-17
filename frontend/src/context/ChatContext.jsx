@@ -1,5 +1,5 @@
 // context/ChatContext.jsx
-import React,{
+import React, {
   createContext,
   useContext,
   useState,
@@ -14,13 +14,13 @@ const ChatContext = createContext(null);
 export function ChatProvider({ children }) {
   const { user } = useAuth();
 
-  const [messages, setMessages]                         = useState([]);
-  const [conversationId, setConversationId]             = useState(null);
-  const [conversations, setConversations]               = useState([]);
+  const [messages, setMessages] = useState([]);
+  const [conversationId, setConversationId] = useState(null);
+  const [conversations, setConversations] = useState([]);
   const [conversationsLoading, setConversationsLoading] = useState(false);
-  const [isLoading, setIsLoading]                       = useState(false);
-  const [hasStartedChat, setHasStartedChat]             = useState(false);
-  const [deletingIds, setDeletingIds]                   = useState(new Set());
+  const [isLoading, setIsLoading] = useState(false);
+  const [hasStartedChat, setHasStartedChat] = useState(false);
+  const [deletingIds, setDeletingIds] = useState(new Set());
 
   // ── KEY FIX: reset ALL chat state whenever the user changes (login/logout) ──
   useEffect(() => {
@@ -37,7 +37,7 @@ export function ChatProvider({ children }) {
     try {
       const data = await listConversations();
       setConversations(data.conversations || []);
-    } catch (_) {}
+    } catch (_) { }
   }, [user]);
 
   useEffect(() => {
@@ -45,7 +45,7 @@ export function ChatProvider({ children }) {
       setConversationsLoading(true);
       listConversations()
         .then((data) => setConversations(data.conversations || []))
-        .catch(() => {})
+        .catch(() => { })
         .finally(() => setConversationsLoading(false));
     } else {
       setConversations([]);
@@ -79,6 +79,8 @@ export function ChatProvider({ children }) {
       const userMsg = {
         id: `user-${Date.now()}`,
         type: "user",
+        originalText: text,
+        originalFiles: files,
         content: files.length
           ? `${text}\n\n📎 Files: ${files.map((f) => f.name).join(", ")}`
           : text,
@@ -144,6 +146,37 @@ export function ChatProvider({ children }) {
     [conversationId, isLoading, refreshConversations]
   );
 
+  const retry = useCallback((specificMessage = null) => {
+    if (isLoading || messages.length === 0) return;
+
+    let textToResend;
+    let filesToResend;
+
+    if (specificMessage && specificMessage.type === "user") {
+      textToResend = specificMessage.originalText !== undefined ? specificMessage.originalText : specificMessage.content;
+      filesToResend = specificMessage.originalFiles || [];
+      // Do not slice the history if retrying an older message, just append to bottom
+      setTimeout(() => send(textToResend, filesToResend), 0);
+      return;
+    }
+
+    // Default behavior: Find the last user message
+    const lastUserMsgIndex = [...messages].reverse().findIndex(m => m.type === "user");
+    if (lastUserMsgIndex === -1) return;
+
+    const actualIndex = messages.length - 1 - lastUserMsgIndex;
+    const lastUserMsg = messages[actualIndex];
+
+    textToResend = lastUserMsg.originalText !== undefined ? lastUserMsg.originalText : lastUserMsg.content;
+    filesToResend = lastUserMsg.originalFiles || [];
+
+    // Remove the last user message and any subsequent errors/AI messages
+    setMessages(prev => prev.slice(0, actualIndex));
+
+    // Defer the send call so it picks up the state update
+    setTimeout(() => send(textToResend, filesToResend), 0);
+  }, [isLoading, messages, send]);
+
   const removeConversation = useCallback(
     async (convId) => {
       setDeletingIds((prev) => new Set([...prev, convId]));
@@ -196,6 +229,7 @@ export function ChatProvider({ children }) {
         isLoading,
         hasStartedChat,
         send,
+        retry,
         loadConversation,
         startNewConversation,
         removeConversation,

@@ -10,10 +10,11 @@ FIXED:
 """
 
 from groq import Groq
+from openai import OpenAI
 import json
 from typing import Dict, Optional
 
-from core.config import GROQ_API_KEY
+from core.config import GROQ_API_KEY, GROQ_API_KEY_2, CEREBRAS_API_KEY
 
 
 class AnswerValidator:
@@ -26,6 +27,21 @@ class AnswerValidator:
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.validation_history = []  # Track validations for learning
 
+        # Backup Groq Key2 — activated on 429 before Cerebras
+        self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
+
+        # Cerebras fallback client (OpenAI-compatible)
+        self.cerebras_client = None
+        self.cerebras_model = "llama3.1-8b"
+        if CEREBRAS_API_KEY:
+            try:
+                self.cerebras_client = OpenAI(
+                    api_key=CEREBRAS_API_KEY,
+                    base_url="https://api.cerebras.ai/v1",
+                )
+            except Exception:
+                pass
+
     # =========================================================================
     # MAIN VALIDATION ENTRY POINT
     # =========================================================================
@@ -33,7 +49,8 @@ class AnswerValidator:
     def validate_answer(self,
                         original_task: str,
                         response: str,
-                        worker_name: str = "Unknown") -> Dict:
+                        worker_name: str = "Unknown",
+                        has_file: bool = False) -> Dict:
         """
         Check if the response actually answers the task.
 
@@ -50,63 +67,87 @@ class AnswerValidator:
         if not self.client:
             return self._basic_validation(response)
 
-        prompt = self._build_validation_prompt(original_task, response)
+        prompt = self._build_validation_prompt(original_task, response, has_file)
+
+        # Check for overriding success messages first
+        if "Document Ready!" in response and "Click to download" in response:
+            return {
+                "is_complete": True,
+                "quality_score": 10,
+                "should_retry": False,
+                "reasoning": "Standard document generation completion message detected. Overriding validation.",
+                "confidence": 1.0,
+                "issues": "None"
+            }
 
         try:
             result = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=400,
-                temperature=0.2,
+                max_tokens=150,
+                temperature=0.1,
                 response_format={"type": "json_object"}
             )
+            return self._parse_validation(result.choices[0].message.content, worker_name)
 
-            validation = json.loads(result.choices[0].message.content)
+        except Exception as groq_err:
+            err_str = str(groq_err)
+            print(f"⚠️  Validation error: {err_str[:100]}")
 
-            # Ensure all required fields exist
-            validation.setdefault("is_complete", True)
-            validation.setdefault("quality_score", 7)
-            validation.setdefault("should_retry", False)
-            validation.setdefault("reasoning", "Validation complete")
-            validation.setdefault("confidence", 0.8)
+            # Tier 2: Backup Groq Key2
+            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+            if is_rate_limit and self.backup_client:
+                try:
+                    print("   🔄 Validator switching to backup Groq key (Key2)...")
+                    result = self.backup_client.chat.completions.create(
+                        model="llama-3.3-70b-versatile",
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=150,
+                        temperature=0.1,
+                        response_format={"type": "json_object"}
+                    )
+                    print("   ✅ Backup Groq key (Key2) validation succeeded")
+                    return self._parse_validation(result.choices[0].message.content, worker_name)
+                except Exception as k2_err:
+                    print(f"   ⚠️  Backup key (Key2) validation failed: {str(k2_err)[:100]}")
 
-            # Clamp numeric fields
-            validation["quality_score"] = max(0, min(10, int(validation["quality_score"])))
-            validation["confidence"] = max(0.0, min(1.0, float(validation["confidence"])))
+            # Tier 3: Cerebras fallback
+            if self.cerebras_client:
+                try:
+                    print("   🔄 Validator using Cerebras fallback...")
+                    c_result = self.cerebras_client.chat.completions.create(
+                        model=self.cerebras_model,
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=150,
+                        temperature=0.1,
+                    )
+                    return self._parse_validation(c_result.choices[0].message.content, worker_name)
+                except Exception as c_err:
+                    print(f"   ⚠️  Cerebras validator failed: {c_err}")
 
-            # Friendly issues string used by master_controller logging
-            validation["issues"] = validation.get("reasoning", "No issues")
-
-            # Record and display
-            self.validation_history.append({
-                "worker": worker_name,
-                "quality": validation["quality_score"],
-                "complete": validation["is_complete"],
-                "retry": validation["should_retry"]
-            })
-
-            self._print_validation(validation, worker_name)
-            return validation
-
-        except Exception as e:
-            print(f"⚠️  Validation error: {str(e)[:100]}")
+            # Final fallback — all LLM validators exhausted, assume pass to prevent retry loops
             return self._basic_validation(response)
 
     # =========================================================================
     # PROMPT BUILDING
     # =========================================================================
 
-    def _build_validation_prompt(self, task: str, response: str) -> str:
+    def _build_validation_prompt(self, task: str, response: str, has_file: bool) -> str:
         """Build the LLM validation prompt."""
         response_preview = response[:1000] + ("..." if len(response) > 1000 else "")
+
+        file_status = "YES (A file was successfully generated and attached to this response)" if has_file else "NO (No file attached)"
 
         return f"""You are an answer quality validator. Evaluate if this response properly answers the task.
 
 ORIGINAL TASK:
 "{task}"
 
-RESPONSE RECEIVED:
+RESPONSE TEXT RECEIVED:
 "{response_preview}"
+
+WAS A FILE DYNAMICALLY GENERATED OR ATTACHED FOR THIS TASK?
+{file_status}
 
 EVALUATE:
 
@@ -122,17 +163,19 @@ EVALUATE:
    - 0-2:  Failed — wrong, useless, or an error message
 
 3. Should RETRY?
-   - YES if: quality < 6, incomplete, or error detected
-   - NO  if: quality >= 6 and complete
+   - YES if: quality < 5, or critical error detected
+   - NO  if: quality >= 5, even if partial or incomplete
 
 4. Confidence (0.0-1.0): How certain are you in this evaluation?
 
 SPECIAL CASES:
-- Response contains "error", "failed", "cannot" → quality ≤ 3, retry = true
+- Response contains "Error: " → quality ≤ 3, retry = true
 - Greeting response to a greeting → quality = 10, complete = true
+- Response contains "API Rate Limit Reached" or "rate limit" → quality = 2, retry = false
 - Code that looks syntactically broken → quality = 3, retry = true
-- Response < 50 chars for a complex task → quality = 4, retry = true
+- Response < 50 chars for a complex task (except image generation) → quality = 4, retry = true
 - Image data (base64 string) for an image request → quality = 9, complete = true
+- CRITICAL: If the user explicitly asked to "generate a PDF", "create a document", or similar, AND the WAS A FILE DYNAMICALLY GENERATED status above is YES, you MUST score quality = 10, complete = true, retry = false. The text is just raw data for the backend; the user received the file.
 
 Respond ONLY with valid JSON:
 {{
@@ -147,24 +190,44 @@ Respond ONLY with valid JSON:
     # FALLBACK (no API key)
     # =========================================================================
 
+    def _parse_validation(self, content: str, worker_name: str) -> Dict:
+        """Parse and normalise the JSON from an LLM validation response."""
+        validation = json.loads(content)
+
+        validation.setdefault("is_complete", True)
+        validation.setdefault("quality_score", 7)
+        validation.setdefault("should_retry", False)
+        validation.setdefault("reasoning", "Validation complete")
+        validation.setdefault("confidence", 0.8)
+
+        validation["quality_score"] = max(0, min(10, int(validation["quality_score"])))
+        validation["confidence"]    = max(0.0, min(1.0, float(validation["confidence"])))
+        validation["issues"]        = validation.get("reasoning", "No issues")
+
+        self.validation_history.append({
+            "worker":   worker_name,
+            "quality":  validation["quality_score"],
+            "complete": validation["is_complete"],
+            "retry":    validation["should_retry"]
+        })
+        self._print_validation(validation, worker_name)
+        return validation
+
     def _basic_validation(self, response: str) -> Dict:
-        """Rule-based fallback validation when no AI is available."""
-        is_error = any(
-            word in response.lower()[:200]
-            for word in ["error", "failed", "cannot", "unable"]
-        )
+        """Fallback when ALL LLM validators are unavailable (e.g. rate-limited).
+        Defaults to PASS (7/10) to prevent pointless retry loops."""
         is_too_short = len(response.strip()) < 10
 
-        quality = 3 if is_error else (4 if is_too_short else 7)
-        should_retry = is_error or is_too_short
+        quality      = 4 if is_too_short else 7
+        should_retry = is_too_short
 
         return {
-            "is_complete": not should_retry,
+            "is_complete":   not should_retry,
             "quality_score": quality,
-            "should_retry": should_retry,
-            "reasoning": "Basic rule-based validation (no AI available)",
-            "issues": "Error detected" if is_error else ("Too short" if is_too_short else "Passed basic checks"),
-            "confidence": 0.5
+            "should_retry":  should_retry,
+            "reasoning":     "Fallback validation — all LLM validators unavailable (rate-limited). Assuming pass.",
+            "issues":        "Too short" if is_too_short else "Passed (LLM unavailable — no retry triggered)",
+            "confidence":    0.4
         }
 
     # =========================================================================

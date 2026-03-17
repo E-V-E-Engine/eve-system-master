@@ -52,8 +52,9 @@ HEALTH_CHECK_INTERVAL = 5
 
 AI_PROVIDER = "groq"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+GROQ_API_KEY_2 = os.getenv("GROQ_API_KEY_2", "")  # backup key — used when primary hits rate limit
 CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "")
-MASTER_AI_MODEL = "groq/compound"  # Best for intelligent routing
+MASTER_AI_MODEL = "compound"  # Best for intelligent routing (displayed as groq/compound)
 
 AI_MAX_TOKENS = 1000
 AI_TEMPERATURE = 0.7
@@ -170,7 +171,7 @@ if DB_TYPE == "postgresql":
     print(f"PostgreSQL: {host}:{port}/{db} (SSL: {DB_CONFIG.get('sslmode', 'N/A')})")
 
 if not GROQ_API_KEY:
-    print("⚠️  WARNING: No GROQ_API_KEY — set in .env")
+    raise ValueError("CRITICAL ERROR: GROQ_API_KEY is missing in .env. The system cannot run without it.")
 else:
     print("✅ Groq API key configured")
 print("="*60 + "\n")
