@@ -332,12 +332,17 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Match https image URLs or data:image base64 URIs from markdown ![...](...)
+  // Detect actual image responses — only:
+  // 1. Markdown image syntax  ![alt](url)
+  // 2. Pollinations.ai URL that is the primary/only content (not buried in text)
+  // 3. data:image base64 URIs
+  // This avoids treating text reports that mention https:// links as image messages.
   const urlMatch =
     content.match(/!\[.*?\]\((data:image\/[^)]+)\)/) ||
-    content.match(/(https?:\/\/[^\s]+\.(png|jpg|jpeg|gif|webp)[^\s]*)/i) ||
+    content.match(/!\[.*?\]\((https?:\/\/[^\s)]+)\)/) ||
     (content.includes("pollinations.ai") &&
-      content.match(/(https?:\/\/[^\s]+)/));
+      // Only match if the URL appears within the first 200 chars (i.e. it IS the response, not a citation)
+      content.slice(0, 200).match(/(https?:\/\/[^\s]+pollinations[^\s]*)/));
   const imageUrl = urlMatch ? (urlMatch[1] ?? urlMatch[0]) : null;
 
   return (
