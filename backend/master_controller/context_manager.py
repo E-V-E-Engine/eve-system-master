@@ -74,9 +74,13 @@ class ContextManager:
             # Extract relevant message indices
             relevant_indices = result.get("relevant_message_indices", [])
             
-            # Get the actual messages
+            # Get the actual messages — cast to int in case the LLM returns string indices
             relevant_messages = []
             for idx in relevant_indices:
+                try:
+                    idx = int(idx)
+                except (TypeError, ValueError):
+                    continue
                 if 0 <= idx < len(conversation_history):
                     relevant_messages.append(conversation_history[idx])
             
@@ -461,6 +465,8 @@ Updated summary:"""
             print(f"   ⚠️  Summary generation failed: {err_str[:150]}")
 
             is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+
+            # Tier 2: Backup Groq Key2 on rate-limit
             if is_rate_limit and self.backup_client:
                 try:
                     print("   🔄 Summary generation switching to backup Groq key (Key2)...")
@@ -475,11 +481,10 @@ Updated summary:"""
                 except Exception as k2_err:
                     print(f"   ⚠️  Backup key (Key2) summary generation failed: {str(k2_err)[:100]}")
 
-            return previous_summary
-            print(f"   ⚠️  Summary generation failed: {e}")
-            # Cerebras fallback
+            # Tier 3: Cerebras last resort
             if self.cerebras_client:
                 try:
+                    print("   🔄 Summary generation switching to Cerebras fallback...")
                     c_resp = self.cerebras_client.chat.completions.create(
                         model=self.cerebras_model,
                         messages=[{"role": "user", "content": prompt}],
@@ -489,7 +494,8 @@ Updated summary:"""
                     return c_resp.choices[0].message.content.strip()
                 except Exception as c_err:
                     print(f"   ⚠️  Summary Cerebras fallback failed: {c_err}")
-            return previous_summary  # keep old summary on failure
+
+            return previous_summary  # keep old summary on total failure
 
     def update_thread(
         self,

@@ -984,7 +984,10 @@ async def execute_single_step(
             store_execution_result(task_id, worker['agent_id'], response_text, success, duration)
         else:
             print("   🧠 No worker available — master answering directly")
-            response_text = router.answer_directly(message, history, summary_context)
+            # answer_directly() calls Groq (blocking SDK) — offload to thread pool
+            response_text = await asyncio.to_thread(
+                router.answer_directly, message, history, summary_context
+            )
             worker_name   = "Master-Controller"
             success       = True
             duration      = 0.0
@@ -1083,11 +1086,13 @@ async def execute_multi_step(
                 f"(For context, the user's overall request was: {message})"
             )
         else:
+            prev_ctx = final_response[:3000]
+            truncated = len(final_response) > 3000
             step_message = (
                 f"You are step {i + 1} of a multi-step pipeline.\n"
                 f"Your specific task: {sub_prompt}\n\n"
                 f"Previous steps output (use this data to complete your task):\n"
-                f"{final_response[:3000]}...\n\n"
+                f"{prev_ctx}{'...[truncated]' if truncated else ''}\n\n"
                 f"(For context, the user's overall request was: {message})"
             )
 

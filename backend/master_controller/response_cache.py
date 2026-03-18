@@ -13,6 +13,7 @@ import hashlib
 import time
 import json
 import os
+import threading
 from typing import Optional, Dict, List
 
 
@@ -28,6 +29,7 @@ class ResponseCache:
         self.cache = {}  # {query_hash: {response, timestamp, hit_count, query_preview}}
         self.ttl = ttl_seconds
         self.max_entries = max_entries
+        self._lock = threading.Lock()  # protects cache dict and disk writes
         self.stats = {
             "hits": 0,
             "misses": 0,
@@ -94,51 +96,54 @@ class ResponseCache:
         """Get cached response if available and not expired."""
         query_hash = self._hash_query(message, user_id, context)
 
-        if query_hash in self.cache:
-            entry = self.cache[query_hash]
-            age = time.time() - entry["timestamp"]
+        with self._lock:
+            if query_hash in self.cache:
+                entry = self.cache[query_hash]
+                age = time.time() - entry["timestamp"]
 
-            if age > self.ttl:
-                del self.cache[query_hash]
-                self.stats["evictions"] += 1
-                self.stats["misses"] += 1
-                print(f"   💾 Cache MISS (expired after {age / 60:.1f} minutes)")
-                return None
+                if age > self.ttl:
+                    del self.cache[query_hash]
+                    self.stats["evictions"] += 1
+                    self.stats["misses"] += 1
+                    print(f"   💾 Cache MISS (expired after {age / 60:.1f} minutes)")
+                    return None
 
-            entry["hit_count"] += 1
-            self.stats["hits"] += 1
-            self.stats["total_saved_calls"] += 1
+                entry["hit_count"] += 1
+                self.stats["hits"] += 1
+                self.stats["total_saved_calls"] += 1
 
-            total = self.stats["hits"] + self.stats["misses"]
-            hit_rate = self.stats["hits"] / total * 100
-            print(f"   ✅ Cache HIT! (hit rate: {hit_rate:.1f}%, reused {entry['hit_count']}x)")
-            return entry["response"]
+                total = self.stats["hits"] + self.stats["misses"]
+                hit_rate = self.stats["hits"] / total * 100
+                print(f"   ✅ Cache HIT! (hit rate: {hit_rate:.1f}%, reused {entry['hit_count']}x)")
+                return entry["response"]
 
-        self.stats["misses"] += 1
-        print(f"   💾 Cache MISS (new query)")
-        return None
+            self.stats["misses"] += 1
+            print(f"   💾 Cache MISS (new query)")
+            return None
 
     def set(self, message: str, response: str, user_id: Optional[str] = None,
             context: Optional[str] = None):
         """Store response in cache and persist to disk."""
         query_hash = self._hash_query(message, user_id, context)
 
-        # Evict oldest if full
-        if len(self.cache) >= self.max_entries and query_hash not in self.cache:
-            oldest_key = min(self.cache.keys(), key=lambda k: self.cache[k]["timestamp"])
-            del self.cache[oldest_key]
-            self.stats["evictions"] += 1
-            print(f"   ⚠️  Cache full — evicted oldest entry")
+        with self._lock:
+            # Evict oldest if full
+            if len(self.cache) >= self.max_entries and query_hash not in self.cache:
+                oldest_key = min(self.cache.keys(), key=lambda k: self.cache[k]["timestamp"])
+                del self.cache[oldest_key]
+                self.stats["evictions"] += 1
+                print(f"   ⚠️  Cache full — evicted oldest entry")
 
-        self.cache[query_hash] = {
-            "response": response,
-            "timestamp": time.time(),
-            "hit_count": 0,
-            "query_preview": message[:50] + "..." if len(message) > 50 else message
-        }
+            preview = message[:50] + ("..." if len(message) > 50 else "")
+            self.cache[query_hash] = {
+                "response": response,
+                "timestamp": time.time(),
+                "hit_count": 0,
+                "query_preview": preview
+            }
 
-        print(f"   💾 Cached response ({len(self.cache)}/{self.max_entries} entries)")
-        self._save_to_disk()
+            print(f"   💾 Cached response ({len(self.cache)}/{self.max_entries} entries)")
+            self._save_to_disk()
 
     # =========================================================================
     # MAINTENANCE
