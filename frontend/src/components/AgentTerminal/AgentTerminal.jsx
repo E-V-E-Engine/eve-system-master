@@ -3,10 +3,8 @@ import {
   Activity,
   Wifi,
   AlertTriangle,
-  Clock,
   RotateCcw,
   Cpu,
-  Zap,
   CheckCircle2,
   Loader2,
   ArrowDownToLine,
@@ -402,93 +400,6 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
           </div>
         </div>
       )}
-
-      {/* Active Task Execution Panel */}
-      {showTaskExecution && <div className="mb-6 border border-cyan-500/20 rounded bg-[#0a1628] p-4">
-        <div className="flex items-center justify-between mb-3">
-          <div className="text-xs text-cyan-400 tracking-widest flex items-center gap-2">
-            <Zap size={12} className="text-cyan-400" />
-            [ACTIVE TASK EXECUTION]
-          </div>
-          <div className="flex gap-3 text-xs">
-            <span className="text-slate-400">In-Flight: <span className="text-cyan-400 font-bold">{totalInFlight}</span></span>
-            <span className="text-slate-400">Queued: <span className="text-yellow-400 font-bold">{totalQueued}</span></span>
-          </div>
-        </div>
-
-        {activeTasks.length === 0 && totalInFlight === 0 ? (
-          <div className="text-slate-600 text-xs italic">No tasks currently executing — system idle</div>
-        ) : (
-          <div className="space-y-2">
-            {activeTasks.length > 0 ? (
-              <div className="border border-cyan-500/20 rounded overflow-hidden">
-                {activeTasks.map((t, i) => (
-                  <div
-                    key={t.agentId}
-                    className={`flex items-center gap-3 px-3 py-2 text-xs ${i !== activeTasks.length - 1 ? 'border-b border-white/5' : ''} ${t.status === "busy" ? "bg-cyan-900/10" : "bg-[#0f1623]"}`}
-                  >
-                    <div className="flex items-center gap-2 w-1/4">
-                      {t.status === "busy" ? (
-                        <Loader2 size={10} className="text-cyan-400 animate-spin flex-shrink-0" />
-                      ) : (
-                        <Clock size={10} className="text-yellow-400 flex-shrink-0" />
-                      )}
-                      <span className={`font-bold truncate ${t.status === "busy" ? "text-cyan-300" : "text-slate-300"}`}>
-                        {t.name}
-                      </span>
-                    </div>
-                    <span
-                      className={`flex-shrink-0 px-1.5 py-0.5 rounded text-[10px] font-mono ${t.status === "busy"
-                        ? "bg-cyan-900/60 text-cyan-300"
-                        : "bg-slate-800 text-slate-400"
-                        }`}
-                    >
-                      {t.status.toUpperCase()}
-                    </span>
-                    <div className="text-slate-500 w-1/4">
-                      Capability: <span className="text-slate-300 font-mono">{t.capability}</span>
-                    </div>
-                    <div className="flex-1 truncate">
-                      {t.currentTask ? (
-                        <span className="text-slate-500 font-mono">
-                          Task: <span className="text-cyan-400">{t.currentTask}</span>
-                        </span>
-                      ) : (
-                        t.waiting > 0 && <span className="text-slate-500">Queued: <span className="text-yellow-400">{t.waiting}</span></span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            ) : (
-              <div className="text-slate-500 text-xs">
-                {totalInFlight} task(s) in flight — agent details loading…
-              </div>
-            )}
-          </div>
-        )}
-
-        {/* Capability queue breakdown */}
-        {Object.keys(capQueues).length > 0 && (
-          <div className="mt-3 pt-3 border-t border-white/5">
-            <div className="text-xs text-slate-500 mb-2">Capability Queues:</div>
-            <div className="flex flex-wrap gap-2">
-              {Object.entries(capQueues).map(([cap, stats]) => (
-                <div key={cap} className="flex items-center gap-1.5 bg-[#111a2d] border border-white/10 rounded px-2 py-1 text-xs">
-                  <span className="text-slate-400 font-mono">{cap}</span>
-                  {stats.waiting > 0 && (
-                    <span className="text-yellow-400">↑{stats.waiting}</span>
-                  )}
-                  <span className="text-slate-600">·</span>
-                  <span className="text-green-400">✓{stats.dequeued || 0}</span>
-                  {stats.dropped > 0 && <span className="text-red-400">✗{stats.dropped}</span>}
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-      </div>}
 
       {/* Main Layout */}
       <div className="grid grid-cols-4 gap-6">

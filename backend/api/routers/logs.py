@@ -340,8 +340,14 @@ def get_system_metrics():
         raise HTTPException(status_code=500, detail="Failed to fetch system metrics")
 
 
-# Cache for /agents-metrics — refresh every 2 seconds
+# Cache for /agents-metrics — refresh every 5 seconds (increased from 2s for speed)
 _agents_metrics_cache: dict = {"data": None, "ts": 0}
+
+# Cache for performance metrics file — refresh every 10 seconds
+_perf_metrics_cache: dict = {"data": {}, "ts": 0}
+
+# Cache for master queue — refresh every 5 seconds
+_master_queue_cache: dict = {"data": ({}, {}), "ts": 0}
 
 # Map DB capability name → frontend agent id used in dashboardReducer.js
 _CAP_TO_FRONTEND_ID = {
@@ -364,28 +370,92 @@ _PERF_METRICS_FILE = os.path.join(
 
 
 def _load_perf_metrics() -> dict:
-    """Read performance_metrics.json, return {} on any error."""
+    """Calculate real performance metrics from execution_results table."""
+    global _perf_metrics_cache
+    now = _time.time()
+    # Cache for 10 seconds to reduce DB queries
+    if _perf_metrics_cache["ts"] > 0 and _perf_metrics_cache["data"] and (now - _perf_metrics_cache["ts"]) < 10:
+        return _perf_metrics_cache["data"]
+    
+    con = None
+    cur = None
     try:
-        with open(_PERF_METRICS_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
-    except Exception:
-        return {}
+        con = get_connection()
+        cur = con.cursor()
+        
+        # Fetch real execution times from execution_results, grouped by capability
+        cur.execute("""
+            SELECT 
+                a.capability,
+                ROUND(AVG(EXTRACT(EPOCH FROM (r.completed_at - t.created_at))), 2) as avg_exec_time_s,
+                COUNT(*) as total_tasks,
+                SUM(CASE WHEN r.success = true THEN 1 ELSE 0 END) as success_count
+            FROM execution_results r
+            JOIN user_tasks t ON r.task_id = t.task_id
+            JOIN ai_agents a ON r.agent_id = a.agent_id
+            WHERE r.completed_at > NOW() - INTERVAL '1 hour'
+            GROUP BY a.capability
+        """)
+        
+        rows = cur.fetchall() or []
+        result = {}
+        
+        for row in rows:
+            cap = row.get("capability", "").lower() if row else ""
+            avg_s = float(row.get("avg_exec_time_s") or 0.0) if row else 0.0
+            total = int(row.get("total_tasks") or 0) if row else 0
+            success = int(row.get("success_count") or 0) if row else 0
+            
+            uptime = (success / max(1, total) * 100) if total > 0 else 100.0
+            
+            # Map capability to perf key
+            perf_key = _CAP_TO_PERF_KEY.get(cap, f"Worker-{cap.title()}")
+            
+            result[perf_key] = {
+                "avg_response_time": avg_s,
+                "total_tasks": total,
+                "success_count": success,
+                "uptime_percentage": round(uptime, 1)
+            }
+        
+        _perf_metrics_cache["data"] = result
+        _perf_metrics_cache["ts"] = now
+        return result
+        
+    except Exception as e:
+        print(f"[PERF] Error calculating metrics from DB: {e}")
+        # Return cached data or empty dict (never fake data)
+        return _perf_metrics_cache["data"] if _perf_metrics_cache["ts"] > 0 and _perf_metrics_cache["data"] else {}
+    finally:
+        if cur:
+            cur.close()
+        if con:
+            con.close()
 
 
 def _fetch_master_queue() -> tuple:
-    """Return (capability_queues, agents) from master controller /queue/stats."""
+    """Return (capability_queues, agents) from master controller with caching."""
+    global _master_queue_cache
+    now = _time.time()
+    # Cache master queue for 5 seconds to reduce HTTP calls
+    if (now - _master_queue_cache["ts"]) < 5:
+        return _master_queue_cache["data"]
+    
     if not http_requests:
         return {}, {}
     try:
         from core.config import INTERNAL_API_KEY
         headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
-        r = http_requests.get("http://localhost:8001/queue/stats", headers=headers, timeout=2)
+        r = http_requests.get("http://localhost:8001/queue/stats", headers=headers, timeout=1)
         if r.ok:
             data = r.json()
-            return data.get("capability_queues", {}), data.get("agents", {})
+            result = (data.get("capability_queues", {}), data.get("agents", {}))
+            _master_queue_cache["data"] = result
+            _master_queue_cache["ts"] = now
+            return result
     except Exception:
         pass
-    return {}, {}
+    return _master_queue_cache["data"] if _master_queue_cache["ts"] > 0 else ({}, {})
 
 
 def _fetch_master_agent_statuses() -> dict:
@@ -395,7 +465,7 @@ def _fetch_master_agent_statuses() -> dict:
     try:
         from core.config import INTERNAL_API_KEY
         headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
-        r = http_requests.get("http://localhost:8001/diagnostics", headers=headers, timeout=2)
+        r = http_requests.get("http://localhost:8001/diagnostics", headers=headers, timeout=1)
         if r.ok:
             diag = r.json()
             result = {}
@@ -417,7 +487,8 @@ def get_agents_metrics():
     and live master-controller queue stats."""
     global _agents_metrics_cache
     now = _time.time()
-    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 2:
+    # Increased cache from 2s to 5s for faster response times
+    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 5:
         return _agents_metrics_cache["data"]
 
     # Pre-emptively update timestamp to prevent cache stampedes under heavy simultaneous load
@@ -473,11 +544,11 @@ def get_agents_metrics():
             if active_tasks == 0 and is_busy:
                 active_tasks = 1
 
-            # ── avgResponseTime from performance_metrics.json (ms) ────────
+            # ── avgResponseTime from actual execution times (seconds → ms) ────────
             perf_key = _CAP_TO_PERF_KEY.get(cap)
             perf = perf_metrics.get(perf_key, {}) if perf_key else {}
-            avg_rt_s = perf.get("avg_response_time", 0.0) or 0.0
-            avg_rt_ms = round(avg_rt_s * 1000)
+            avg_rt_s = float(perf.get("avg_response_time") or 0.0)
+            avg_rt_ms = round(avg_rt_s * 1000)  # Accurate value or 0 if no data
 
             # ── Success rate ──────────────────────────────────────────────
             success_rate = perf.get("uptime_percentage") or (

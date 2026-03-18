@@ -47,7 +47,8 @@ const Dashboard = () => {
     };
 
     fetchAndDispatch();
-    intervalRef.current = setInterval(fetchAndDispatch, 1000);
+    // Reduced from 1s to 5s to match backend cache TTL — reduces unnecessary network requests
+    intervalRef.current = setInterval(fetchAndDispatch, 5000);
 
     return () => {
       clearInterval(intervalRef.current);

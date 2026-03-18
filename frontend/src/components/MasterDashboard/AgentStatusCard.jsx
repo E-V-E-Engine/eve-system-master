@@ -62,13 +62,12 @@ const AgentStatusCard = ({ agent }) => {
         <div className="grid grid-cols-2 gap-4 mb-4">
           <div>
             <div className="text-xs text-slate-400 uppercase tracking-wider mb-1">Active Tasks</div>
-            <div className="text-2xl font-bold text-white">{agent.activeTasks}</div>
+            <div className="text-2xl font-bold text-white">{agent.activeTasks || 0}</div>
           </div>
           <div>
             <div className="text-xs text-slate-400 uppercase tracking-wider mb-1">Avg Response</div>
             <div className="text-2xl font-bold text-white">
-              {agent.avgResponseTime}
-              <span className="text-sm text-slate-400 ml-1">ms</span>
+              {agent.avgResponseTime && agent.avgResponseTime > 0 ? `${agent.avgResponseTime.toFixed(0)}ms` : "—"}
             </div>
           </div>
         </div>
