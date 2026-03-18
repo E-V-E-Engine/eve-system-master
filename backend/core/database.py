@@ -35,15 +35,20 @@ def _prepare_db_config() -> dict:
 
 
 def _get_pool() -> ThreadedConnectionPool:
-    """Return the global connection pool, creating it on first call."""
+    """Return the global connection pool, creating it on first call.
+    
+    Pool sizing: maxconn=3 per process.
+    With FastAPI(8000) + master(8001) + 3 workers = 5 processes max:
+      5 × 3 = 15 connections — safely under Aiven free-tier's 25-connection limit.
+    """
     global _pool
     if _pool is None or _pool.closed:
         db_config = _prepare_db_config()
         _pool = ThreadedConnectionPool(
-            minconn=2,
-            maxconn=6,           # 6 per process * 4 processes = 24 total (safely under Aiven's 25 limit)
+            minconn=1,
+            maxconn=3,           # 3 per process × 5 processes ≤ 15 total (under Aiven's 25 limit)
             cursor_factory=RealDictCursor,
-            connect_timeout=10,  # fail fast instead of waiting for OS TCP timeout
+            connect_timeout=15,  # fail fast instead of waiting for OS TCP timeout
             **db_config
         )
     return _pool
@@ -95,7 +100,9 @@ import time
 def get_connection() -> _PooledConnection:
     """
     Borrow a connection from the shared pool, with retry logic for Aiven's strict limits.
+    If the pool is exhausted or stale, it is automatically recreated.
     """
+    global _pool
     max_retries = 5
     base_delay = 1.0
 
@@ -103,8 +110,37 @@ def get_connection() -> _PooledConnection:
         try:
             pool = _get_pool()
             conn = pool.getconn()
+            # Verify connection is alive (catches stale TCP connections)
+            try:
+                conn.cursor().execute("SELECT 1")
+            except Exception:
+                # Connection is dead — discard it and try to recreate pool
+                try:
+                    pool.putconn(conn, close=True)
+                except Exception:
+                    pass
+                raise
             return _PooledConnection(conn, pool)
         except Exception as e:
+            err_str = str(e)
+            # If pool is exhausted or broken, destroy and recreate it on next attempt
+            pool_errors = (
+                "connection slots are reserved",
+                "remaining connection slots",
+                "too many clients",
+                "could not translate host",
+                "timeout expired",
+                "closed",
+            )
+            if any(kw in err_str for kw in pool_errors):
+                print(f"   ⚠️  Pool issue detected — will recreate pool on next attempt")
+                try:
+                    if _pool and not _pool.closed:
+                        _pool.closeall()
+                except Exception:
+                    pass
+                _pool = None
+
             if attempt < max_retries - 1:
                 delay = base_delay * (2 ** attempt)
                 print(f"   ⚠️  Database connection failed (attempt {attempt+1}/{max_retries}): {e}")

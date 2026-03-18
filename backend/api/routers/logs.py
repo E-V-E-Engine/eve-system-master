@@ -340,10 +340,10 @@ def get_system_metrics():
         raise HTTPException(status_code=500, detail="Failed to fetch system metrics")
 
 
-# Cache for /agents-metrics — refresh every 5 seconds (increased from 2s for speed)
+# Cache for /agents-metrics — refresh every 30 seconds (reduced from 5s to save DB connections)
 _agents_metrics_cache: dict = {"data": None, "ts": 0}
 
-# Cache for performance metrics file — refresh every 10 seconds
+# Cache for performance metrics file — refresh every 60 seconds
 _perf_metrics_cache: dict = {"data": {}, "ts": 0}
 
 # Cache for master queue — refresh every 5 seconds
@@ -373,8 +373,8 @@ def _load_perf_metrics() -> dict:
     """Calculate real performance metrics from execution_results table."""
     global _perf_metrics_cache
     now = _time.time()
-    # Cache for 10 seconds to reduce DB queries
-    if _perf_metrics_cache["ts"] > 0 and _perf_metrics_cache["data"] and (now - _perf_metrics_cache["ts"]) < 10:
+    # Cache for 60 seconds to reduce DB queries
+    if _perf_metrics_cache["ts"] > 0 and _perf_metrics_cache["data"] and (now - _perf_metrics_cache["ts"]) < 60:
         return _perf_metrics_cache["data"]
     
     con = None
@@ -393,7 +393,7 @@ def _load_perf_metrics() -> dict:
             FROM execution_results r
             JOIN user_tasks t ON r.task_id = t.task_id
             JOIN ai_agents a ON r.agent_id = a.agent_id
-            WHERE r.completed_at > NOW() - INTERVAL '1 hour'
+            WHERE r.completed_at > NOW() - INTERVAL '24 hours'
             GROUP BY a.capability
         """)
         
@@ -487,17 +487,29 @@ def get_agents_metrics():
     and live master-controller queue stats."""
     global _agents_metrics_cache
     now = _time.time()
-    # Increased cache from 2s to 5s for faster response times
-    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 5:
+    # Increased cache to 30s to reduce DB connection exhaustion on Aiven free-tier
+    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 30:
         return _agents_metrics_cache["data"]
 
     # Pre-emptively update timestamp to prevent cache stampedes under heavy simultaneous load
     _agents_metrics_cache["ts"] = now
 
-    # ── Pull live data in parallel (best-effort) ──────────────────────────
-    perf_metrics = _load_perf_metrics()          # from disk — fast
-    cap_queues, queue_agents = _fetch_master_queue()  # from master:8001
-    cap_statuses = _fetch_master_agent_statuses()     # from master:8001
+    # ── Pull live data concurrently (best-effort) ─────────────────────────
+    # Run the two HTTP calls to master:8001 in parallel so they don't add
+    # latency sequentially (each has a 0.5s timeout → max 0.5s total wait).
+    import concurrent.futures as _cf
+    perf_metrics = _load_perf_metrics()   # DB query, cached 60s
+    with _cf.ThreadPoolExecutor(max_workers=2) as pool:
+        f_queue = pool.submit(_fetch_master_queue)
+        f_status = pool.submit(_fetch_master_agent_statuses)
+        try:
+            cap_queues, queue_agents = f_queue.result(timeout=1)
+        except Exception:
+            cap_queues, queue_agents = {}, {}
+        try:
+            cap_statuses = f_status.result(timeout=1)
+        except Exception:
+            cap_statuses = {}
 
     con = None
     cur = None
@@ -508,7 +520,8 @@ def get_agents_metrics():
         cur.execute(
             """
             SELECT agent_id, agent_name, capability, status,
-                   last_heartbeat, cpu_usage, memory_usage
+                   last_heartbeat, cpu_usage, memory_usage,
+                   COALESCE(avg_execution_time, 0) AS avg_execution_time
             FROM ai_agents
             WHERE LOWER(capability) != 'gemini'
             ORDER BY agent_id
@@ -544,11 +557,15 @@ def get_agents_metrics():
             if active_tasks == 0 and is_busy:
                 active_tasks = 1
 
-            # ── avgResponseTime from actual execution times (seconds → ms) ────────
+            # ── avgResponseTime: prefer execution_results window, fall back to
+            #    ai_agents.avg_execution_time so workers with older tasks still show data
             perf_key = _CAP_TO_PERF_KEY.get(cap)
             perf = perf_metrics.get(perf_key, {}) if perf_key else {}
             avg_rt_s = float(perf.get("avg_response_time") or 0.0)
-            avg_rt_ms = round(avg_rt_s * 1000)  # Accurate value or 0 if no data
+            if avg_rt_s == 0.0:
+                # Fallback: use the running average stored directly on the agent row
+                avg_rt_s = float(agent.get("avg_execution_time") or 0.0)
+            avg_rt_ms = round(avg_rt_s * 1000)  # 0 → frontend shows "—", >0 shows real value
 
             # ── Success rate ──────────────────────────────────────────────
             success_rate = perf.get("uptime_percentage") or (
@@ -705,8 +722,8 @@ def get_worker_status():
     global _full_worker_status_cache
     now = _time.time()
     
-    # Return cached response if less than 2 seconds old
-    if _full_worker_status_cache["data"] is not None and (now - _full_worker_status_cache["ts"]) < 2:
+    # Return cached response if less than 15 seconds old
+    if _full_worker_status_cache["data"] is not None and (now - _full_worker_status_cache["ts"]) < 15:
         return _full_worker_status_cache["data"]
         
     # Pre-emptively update timestamp to prevent stampedes
@@ -765,7 +782,7 @@ def get_worker_status():
 
     # Pull agents from DB — cached for 5 seconds to avoid pool exhaustion
     now = _time.time()
-    if now - _worker_cache["ts"] >= 5:
+    if now - _worker_cache["ts"] >= 30:  # Cache for 30s to reduce DB hits
         # Pre-emptively set timestamp to avoid cache stampede from simultaneous frontend requests
         _worker_cache["ts"] = now
         con = None

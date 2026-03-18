@@ -174,7 +174,7 @@ class BaseWorker:
             except Exception as e:
                 print(f"⚠️  Heartbeat failed: {e}")
             
-            time.sleep(3)
+            time.sleep(15)  # Heartbeat every 15s to reduce DB load on Aiven free-tier
     
     async def execute_task(self, prompt: str, files: list = None):
         """

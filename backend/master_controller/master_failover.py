@@ -160,17 +160,20 @@ async def failover_monitor(master_state: MasterState):
     2. Run leader election
     3. Promote or demote self as needed
     4. Sleep, repeat
+
+    All blocking DB calls are wrapped in asyncio.to_thread so they don't
+    stall the event loop (which would delay /process_message responses).
     """
     if not ENABLE_MASTER_FAILOVER:
-        print("ℹ️  Master failover DISABLED — running in single-master mode")
+        print("\u2139\ufe0f  Master failover DISABLED — running in single-master mode")
         master_state.become_active()
 
         # Still send heartbeats so the database record stays fresh
         while True:
             try:
-                master_state.send_heartbeat()
+                await asyncio.to_thread(master_state.send_heartbeat)
             except Exception as e:
-                print(f"⚠️  Heartbeat error: {e}")
+                print(f"\u26a0\ufe0f  Heartbeat error: {e}")
             await asyncio.sleep(MASTER_HEARTBEAT_INTERVAL)
         return  # unreachable but explicit
 
@@ -180,27 +183,28 @@ async def failover_monitor(master_state: MasterState):
 
     while True:
         try:
-            master_state.send_heartbeat()
+            # Run blocking DB calls in a thread pool so the event loop stays free
+            await asyncio.to_thread(master_state.send_heartbeat)
 
-            elected_leader = elect_leader()
+            elected_leader = await asyncio.to_thread(elect_leader)
 
             if elected_leader == master_state.master_id:
                 if not master_state.is_active:
-                    print(f"\n🚨 FAILOVER EVENT!")
+                    print(f"\n\U0001f6a8 FAILOVER EVENT!")
                     print(f"   {master_state.master_id} taking over as active master")
-                    master_state.become_active()
+                    await asyncio.to_thread(master_state.become_active)
             else:
                 if master_state.is_active:
-                    print(f"\n⚠️  {master_state.master_id} stepping down — {elected_leader} is now leader")
+                    print(f"\n\u26a0\ufe0f  {master_state.master_id} stepping down — {elected_leader} is now leader")
                     master_state.become_standby()
 
             await asyncio.sleep(MASTER_HEARTBEAT_INTERVAL)
 
         except asyncio.CancelledError:
-            print(f"🛑 Failover monitor stopped for {master_state.master_id}")
+            print(f"\U0001f6d1 Failover monitor stopped for {master_state.master_id}")
             raise
         except Exception as e:
-            print(f"❌ Failover monitor error: {e}")
+            print(f"\u274c Failover monitor error: {e}")
             await asyncio.sleep(MASTER_HEARTBEAT_INTERVAL)
 
 

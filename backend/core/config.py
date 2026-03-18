@@ -40,11 +40,11 @@ MASTER_HOST = "0.0.0.0"
 MASTER_PORT = int(os.getenv("MASTER_PORT", 8001))
 MASTER_ID = os.getenv("MASTER_ID", "master-1")
 
-MASTER_HEARTBEAT_INTERVAL = 3
-MASTER_TIMEOUT = 10
-WORKER_HEARTBEAT_INTERVAL = 3
-WORKER_TIMEOUT = 10
-HEALTH_CHECK_INTERVAL = 5
+MASTER_HEARTBEAT_INTERVAL = 15  # Reduced from 3s → saves ~8 DB writes/min per master
+MASTER_TIMEOUT = 45             # Increased proportionally (3× heartbeat interval)
+WORKER_HEARTBEAT_INTERVAL = 15
+WORKER_TIMEOUT = 45
+HEALTH_CHECK_INTERVAL = 15
 
 # =============================================================================
 # AI MODEL CONFIGURATION - GROQ (groq/compound)
