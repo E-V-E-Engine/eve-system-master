@@ -1,0 +1,50 @@
+# ── Python ────────────────────────────────────────────────────────────────────
+__pycache__/
+*.py[cod]
+*.pyo
+*.pyd
+.Python
+*.egg-info/
+dist/
+build/
+.eggs/
+
+# ── Virtual environments ───────────────────────────────────────────────────────
+venv/
+.venv/
+env/
+.env_backup
+
+# ── E.V.E. runtime files (change every run — never commit these) ───────────────
+backend/master_controller/cache.json
+backend/master_controller/performance_metrics.json
+backend/subprocess_output.log
+backend/static/generated_files/
+
+# ── Environment / secrets ─────────────────────────────────────────────────────
+# Keep .env files OUT of git — they contain API keys and DB passwords!
+backend/.env
+frontend/.env
+frontend/.env.local
+*.env
+
+# ── Node / Frontend ────────────────────────────────────────────────────────────
+node_modules/
+frontend/dist/
+frontend/build/
+.npm/
+
+# ── IDE / Editor ───────────────────────────────────────────────────────────────
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+Thumbs.db
+
+# ── Logs ──────────────────────────────────────────────────────────────────────
+*.log
+logs/
+
+# ── Test / debug scripts ──────────────────────────────────────────────────────
+backend/test_*.py
