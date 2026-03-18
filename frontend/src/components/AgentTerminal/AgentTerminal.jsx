@@ -114,160 +114,6 @@ const buildActiveTasks = (queue, dbAgents) => {
   return tasks;
 };
 
-// ── Task block parser ─────────────────────────────────────────────────────
-// Detects structured task execution blocks emitted by workers and turns them
-// into rich objects for styled rendering.
-
-const TASK_HEADERS = [
-  { pattern: /🔥.*CODING.*TASK/i, type: "coding", icon: "🔥", label: "CODING TASK" },
-  { pattern: /📊.*ANALYSIS.*TASK|🔍.*ANALYSIS|🧠.*ANALYSIS/i, type: "analysis", icon: "📊", label: "ANALYSIS TASK" },
-  { pattern: /📝.*DOC.*TASK|📄.*DOCUMENT.*TASK/i, type: "documentation", icon: "📝", label: "DOCUMENTATION TASK" },
-  { pattern: /🤖.*GENERAL.*TASK|🤖.*TASK RECEIVED/i, type: "general", icon: "🤖", label: "TASK" },
-  // catch-all after specific ones
-  { pattern: /TASK RECEIVED/i, type: "general", icon: "⚡", label: "TASK" },
-];
-
-const DONE_PATTERNS = [
-  /✅.*completed.*in\s+([\d.]+)s/i,
-  /✅.*task.*completed/i,
-  /❌.*failed/i,
-  /❌.*error/i,
-];
-
-const parseTaskBlocks = (lines) => {
-  const blocks = [];
-  let current = null;
-
-  for (let i = 0; i < lines.length; i++) {
-    const raw = lines[i];
-    // strip timestamp prefix [HH:MM:SS] and worker prefix [CODING] / [MASTER] etc.
-    const line = raw
-      .replace(/^\[\d{2}:\d{2}:\d{2}\]\s*/, "")
-      .replace(/^\[(CODING|DOCUMENTATION|DOC|ANALYSIS|MASTER)\]\s*/i, "");
-
-    // Check if this line starts a new task block
-    const header = TASK_HEADERS.find((h) => h.pattern.test(line));
-    if (header) {
-      if (current) blocks.push(current);
-      current = {
-        type: header.type,
-        icon: header.icon,
-        label: header.label,
-        lines: [line],
-        prompt: "",
-        status: "running",   // running | success | error
-        elapsed: null,
-        httpStatus: null,
-        startIdx: i,
-      };
-      continue;
-    }
-
-    if (!current) continue;
-
-    current.lines.push(line);
-
-    // Extract prompt (first occurrence of "Prompt:")
-    if (!current.prompt && /^Prompt:/i.test(line)) {
-      current.prompt = line.replace(/^Prompt:\s*/i, "").trim();
-    }
-
-    // Check for success completion
-    // Matches worker completion prints: "✅ Coding task completed in 2.3s"
-    // Also matches master completion prints: "✅ CODING task completed by Worker Analysis in 11.31s"
-    const doneMatch = line.match(/✅.*completed.*in\s+([\d.]+)s/i) || line.match(/✅.*completed/i);
-    if (doneMatch) {
-      current.status = "success";
-      current.elapsed = doneMatch[1] ? parseFloat(doneMatch[1]) : null;
-    } else if (/❌/.test(line) && /failed|error|exception/i.test(line)) {
-      if (current.status !== "success") current.status = "error";
-    }
-
-    // HTTP completion line from worker uvicorn (worker-side terminator)
-    const httpMatch = line.match(/"(POST|GET)\s+\/[a-zA-Z0-9_\/-]*"\s+(\d+)/);
-    if (httpMatch && line.includes("/execute")) {
-      current.httpStatus = parseInt(httpMatch[2], 10);
-    }
-
-    // Master-side terminator: closing ══ separator AFTER we already have a status
-    if (/^={50,}/.test(line) && current.status !== "running" && current.lines.length > 3) {
-      blocks.push(current);
-      current = null;
-    }
-  }
-
-  if (current) blocks.push(current);
-
-  // Return last 10 blocks (most recent last)
-  return blocks.slice(-10);
-};
-
-// ── TaskExecutionCard component ───────────────────────────────────────────────
-const TaskExecutionCard = ({ block, isLatest, isLast }) => {
-  const [expanded, setExpanded] = React.useState(isLatest);
-
-  const bgClass =
-    block.status === "success"
-      ? "bg-green-950/10"
-      : block.status === "error"
-        ? "bg-red-950/10"
-        : "bg-cyan-950/10 animate-pulse";
-
-  const statusBadge =
-    block.status === "success"
-      ? <span className="text-green-400 text-xs">✅ COMPLETED{block.elapsed ? ` · ${block.elapsed.toFixed(2)}s` : ""}</span>
-      : block.status === "error"
-        ? <span className="text-red-400 text-xs">❌ FAILED</span>
-        : <span className="text-cyan-400 text-xs flex items-center gap-1"><Loader2 size={10} className="animate-spin" /> EXECUTING…</span>;
-
-  return (
-    <div className={`${bgClass} ${isLast ? '' : 'border-b border-white/10'}`}>
-      {/* Header row */}
-      <button
-        onClick={() => setExpanded((e) => !e)}
-        className="w-full flex items-center gap-3 px-3 py-2 hover:bg-white/5 transition text-left"
-      >
-        <span className="text-base">{block.icon}</span>
-        <span className="font-bold text-xs tracking-widest text-white flex-1">{block.label}</span>
-        {statusBadge}
-        {block.httpStatus && (
-          <span className={`text-xs ml-2 w-14 text-right ${block.httpStatus < 300 ? "text-green-500" : "text-red-400"}`}>
-            HTTP {block.httpStatus}
-          </span>
-        )}
-        <span className="text-slate-600 text-xs ml-2 w-4 text-center">{expanded ? "▲" : "▼"}</span>
-      </button>
-
-      {/* Body */}
-      {expanded && (
-        <div className="px-3 pb-3">
-          {/* Separator */}
-          <div className="text-slate-600 text-xs mb-2">{"═".repeat(60)}</div>
-
-          {/* Prompt preview */}
-          {block.prompt && (
-            <div className="mb-2">
-              <div className="text-slate-500 text-xs mb-0.5">Prompt:</div>
-              <div className="text-slate-200 text-xs bg-[#0b1220] rounded px-2 py-1.5 border border-white/10 break-words">
-                {block.prompt.slice(0, 400)}{block.prompt.length > 400 ? "…" : ""}
-              </div>
-            </div>
-          )}
-
-          {/* All log lines */}
-          <div className="font-mono text-xs space-y-0.5 max-h-72 overflow-y-auto terminal-scroll">
-            {block.lines.map((l, i) => (
-              <div key={i} className={`${getLineColor(l)} whitespace-pre-wrap break-all leading-relaxed`}>
-                {l}
-              </div>
-            ))}
-          </div>
-        </div>
-      )}
-    </div>
-  );
-};
-
 const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
   const [logs, setLogs] = useState([]);
   const [heartbeat, setHeartbeat] = useState({ cpu: 0, ram: 0, timestamp: null });
@@ -275,7 +121,6 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
   const [fetchInfo, setFetchInfo] = useState({ count: 0, last: null, logCount: 0, source: "SSE" });
   const [isLoading, setIsLoading] = useState(false);
   const [activeTasks, setActiveTasks] = useState([]);
-  const [taskBlocks, setTaskBlocks] = useState([]);
   const [autoScroll, setAutoScroll] = useState(true);
   const [sseStatus, setSseStatus] = useState("connecting"); // connecting | connected | error
   const [sseKey, setSseKey] = useState(0); // increment to force SSE reconnect
@@ -368,12 +213,6 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
       last: new Date().toLocaleTimeString(),
     }));
   }, [logs, parseHeartbeat]);
-
-  // Debounced task-block parsing (slightly expensive — runs 200 ms after last log update)
-  useEffect(() => {
-    const t = setTimeout(() => setTaskBlocks(parseTaskBlocks(logs)), 200);
-    return () => clearTimeout(t);
-  }, [logs]);
 
   // Auto-scroll to bottom when logs change and autoScroll is enabled
   useEffect(() => {
@@ -649,17 +488,6 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
           </div>
         )}
 
-        {/* Task execution blocks */}
-        {taskBlocks.length > 0 && !(agentName || "").toUpperCase().includes("MISC") && (
-          <div className="mt-3 pt-3 border-t border-white/5">
-            <div className="text-xs text-slate-500 mb-2">Task Execution Log ({taskBlocks.length}):</div>
-            <div className="border border-cyan-500/20 rounded overflow-hidden">
-              {taskBlocks.map((block, i) => (
-                <TaskExecutionCard key={i} block={block} isLatest={i === taskBlocks.length - 1} isLast={i === taskBlocks.length - 1} />
-              ))}
-            </div>
-          </div>
-        )}
       </div>}
 
       {/* Main Layout */}
