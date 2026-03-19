@@ -2,6 +2,7 @@ import React from "react";
 import { Link, useNavigate } from "react-router-dom";
 import { Mail, Home, Building2, PhoneCall } from "lucide-react";
 import "./footer.css";
+import logoTransparent from "/logo-transparent.png";
 
 export default function Footer() {
   const navigate = useNavigate();
@@ -18,7 +19,7 @@ export default function Footer() {
 
         {/* ── Brand ── */}
         <div className="footer-brand">
-          <img src="/logo-transparent.png" alt="EVE" className="footer-logo" />
+          <img src={logoTransparent} alt="EVE" className="footer-logo" />
           <span className="footer-fullform">Execution Versatility Engine</span>
         </div>
 

@@ -755,7 +755,7 @@
       var(--dark0) calc(100% - 100px),
       var(--dark) 100%
     ),
-    url("./assets/bg-logo.png"), url("./assets/bg-logo.png");
+    url("/bg-logo.png"), url("/bg-logo.png");
   background-repeat: no-repeat;
   background-position:
     50% 50%,

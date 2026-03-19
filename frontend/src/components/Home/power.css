@@ -132,7 +132,7 @@
 ========================= */
 .pow3 {
   transform: skewY(-5deg) translateY(28px);
-  background: var(--bg-primary) url("./blur-gradient.jpg") no-repeat 50%
+  background: var(--bg-primary) url("/blur-gradient.jpg") no-repeat 50%
     70%/800px auto;
   border: 1px solid rgba(255, 255, 255, 0.12);
   height: 300px;
@@ -287,4 +287,3 @@
     transform: skewY(5deg) translateY(28px);
   }
 }
-

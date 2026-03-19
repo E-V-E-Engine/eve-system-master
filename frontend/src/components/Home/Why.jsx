@@ -1,6 +1,8 @@
 import "./why.css";
 import React from "react";
 import { useRef, useState, useEffect } from "react";
+import threeAgentsVideo from "/three ai agents.mp4";
+
 export default function Why() {
   const whyRef = useRef(null);
   const [visible, setVisible] = useState(false);
@@ -37,7 +39,7 @@ export default function Why() {
 
         <div className="col2">
           <video
-            src="three ai agents.mp4"
+            src={threeAgentsVideo}
             autoPlay
             loop
             muted

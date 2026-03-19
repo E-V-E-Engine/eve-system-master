@@ -1,6 +1,9 @@
 import React, { useEffect } from "react";
 import "./power.css";
 import { useRef, useState } from "react";
+import agentVideo from "/agent.mp4";
+import bgLogo from "/bg-logo.png";
+import revenueVideo from "/revenue.mp4";
 
 export default function Power() {
   const powerRef = useRef(null);
@@ -50,7 +53,7 @@ export default function Power() {
                 constraints, no manual intervention required.
               </h3>
               <video
-                src="./agent.mp4"
+                src={agentVideo}
                 autoPlay
                 loop
                 muted
@@ -76,7 +79,7 @@ export default function Power() {
         <div className="col2">
           <div className="pow3">
             <div>
-              <img src="./bg-logo.png" className="bglogo"></img>
+              <img src={bgLogo} className="bglogo"></img>
               <h1>Enterprise Reliability</h1>
             </div>
             <div>
@@ -98,7 +101,7 @@ export default function Power() {
                 decision-making across the system.
               </h3>
               <video
-                src="./revenue.mp4"
+                src={revenueVideo}
                 autoPlay
                 loop
                 muted

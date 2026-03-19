@@ -1,6 +1,7 @@
 import React, { useEffect } from "react";
 import "./problemst.css";
 import { useRef, useState } from "react";
+import bgImage from "/bg.jpg";
 
 export default function ProblemSt() {
   const featRef = useRef(null);
@@ -29,7 +30,7 @@ export default function ProblemSt() {
     >
       <div className="punchline">
         <div>
-          <img src="./bg.jpg" alt="" className="hero-image" />
+          <img src={bgImage} alt="" className="hero-image" />
 
           <h1 className="punchline-main">
             AI execution <br />

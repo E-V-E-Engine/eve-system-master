@@ -2,6 +2,8 @@ import React from "react";
 import { Link } from "react-router-dom";
 import "./home.css";
 import { useRef, useState, useEffect } from "react";
+import homeVideo from "/home.mp4";
+
 export default function Home() {
   const titleRef = useRef(null);
   const [visible, setVisible] = useState(false);
@@ -28,7 +30,7 @@ export default function Home() {
       className={`title ${visible ? "visible" : ""}`}
     >
       <video
-        src="/home.mp4"
+        src={homeVideo}
         autoPlay
         loop
         muted
