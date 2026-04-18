@@ -11,6 +11,63 @@ import { useAuth } from "./AuthContext";
 
 const ChatContext = createContext(null);
 
+// ── Helper: current local time as HH:MM (24h) ────────────────────────────────
+// Used for live messages. No timezone conversion needed — new Date() is always
+// in the user's local time already.
+function nowTime() {
+  return new Date().toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).toLowerCase();
+}
+
+// ── Helper: format a stored timestamp for display ────────────────────────────
+// On reload, messages carry either:
+//   - client_time: "14:28"  (preferred — exact local time the user sent it)
+//   - timestamp:   "2026-03-30T08:58:35Z"  (UTC fallback from DB)
+// We always prefer client_time when available.
+function displayTime(clientTime, utcTimestamp) {
+  if (clientTime) {
+    // If it's already am/pm format, return it
+    if (clientTime.toLowerCase().includes("am") || clientTime.toLowerCase().includes("pm")) {
+      return clientTime.toLowerCase();
+    }
+    // Convert legacy "14:28" (24h) format to "2:28 pm" (12h)
+    const parts = clientTime.split(":");
+    if (parts.length >= 2) {
+      let hour = parseInt(parts[0], 10);
+      const minute = parts[1];
+      if (!isNaN(hour)) {
+        const ampm = hour >= 12 ? "pm" : "am";
+        hour = hour % 12 || 12;
+        return `${hour}:${minute} ${ampm}`;
+      }
+    }
+    return clientTime;
+  }
+  if (!utcTimestamp) return "";
+  // UTC ISO string → local time
+  return new Date(utcTimestamp).toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).toLowerCase();
+}
+
+export function formatConversationDate(ts) {
+  if (!ts) return "";
+  const date = new Date(ts); // ts is always a Z-suffixed ISO string from backend
+  const now = new Date();
+  const diffMs = now - date;
+  const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
+
+  if (diffDays === 0) return "Today";
+  if (diffDays === 1) return "Yesterday";
+  if (diffDays < 7) return `${diffDays} days ago`;
+  return date.toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
 export function ChatProvider({ children }) {
   const { user } = useAuth();
 
@@ -22,7 +79,7 @@ export function ChatProvider({ children }) {
   const [hasStartedChat, setHasStartedChat] = useState(false);
   const [deletingIds, setDeletingIds] = useState(new Set());
 
-  // ── KEY FIX: reset ALL chat state whenever the user changes (login/logout) ──
+  // Reset ALL chat state whenever the user changes (login / logout)
   useEffect(() => {
     setMessages([]);
     setConversationId(null);
@@ -52,6 +109,7 @@ export function ChatProvider({ children }) {
     }
   }, [user]);
 
+  // ── Load a conversation from history ───────────────────────────────────────
   const loadConversation = useCallback(async (convId) => {
     try {
       const data = await getHistory(convId, 50);
@@ -59,10 +117,11 @@ export function ChatProvider({ children }) {
         id: `hist-${convId}-${i}`,
         type: m.role === "user" ? "user" : "ai",
         content: m.content,
-        timestamp: new Date(m.timestamp).toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        // ✅ Use client_time (stored local time) when available,
+        //    fall back to UTC→local conversion of the DB timestamp.
+        timestamp: displayTime(m.client_time, m.timestamp),
+        rawDate: m.timestamp,
+        file: m.file || null,
       }));
       setMessages(loaded);
       setConversationId(convId);
@@ -72,22 +131,25 @@ export function ChatProvider({ children }) {
     }
   }, []);
 
+  // ── Send a message ──────────────────────────────────────────────────────────
   const send = useCallback(
-    async (text, files = []) => {
+    async (text, files = [], isUrgent = false, targetWorker = null) => {
       if ((!text.trim() && files.length === 0) || isLoading) return;
+
+      // ✅ Capture local time ONCE for both the user bubble and the AI reply
+      const localTime = nowTime();
 
       const userMsg = {
         id: `user-${Date.now()}`,
         type: "user",
         originalText: text,
         originalFiles: files,
-        content: files.length
-          ? `${text}\n\n📎 Files: ${files.map((f) => f.name).join(", ")}`
-          : text,
-        timestamp: new Date().toLocaleTimeString("en-US", {
-          hour: "2-digit",
-          minute: "2-digit",
-        }),
+        is_urgent: isUrgent,
+        target_worker: targetWorker,
+        content: text,
+        files: files.map((f) => ({ name: f.name, size: f.size, type: f.type })),
+        timestamp: localTime,
+        rawDate: new Date().toISOString(),
       };
 
       setMessages((prev) => [...prev, userMsg]);
@@ -95,7 +157,8 @@ export function ChatProvider({ children }) {
       setIsLoading(true);
 
       try {
-        const data = await sendMessage(text, conversationId, files);
+        // ✅ Pass localTime and targetWorker to backend
+        const data = await sendMessage(text, conversationId, files, isUrgent, localTime, targetWorker);
 
         const returnedId = data.conversation_id;
         if (returnedId && returnedId !== conversationId) {
@@ -113,14 +176,13 @@ export function ChatProvider({ children }) {
           }
         }
 
+        // ✅ Use the echoed client_time from backend (same time as user message)
         const aiMsg = {
           id: `ai-${Date.now()}`,
           type: "ai",
           content: responseText,
-          timestamp: new Date().toLocaleTimeString("en-US", {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
+          timestamp: data.client_time || localTime,
+          rawDate: data.timestamp || new Date().toISOString(),
           file: data.file || null,
         };
 
@@ -133,10 +195,8 @@ export function ChatProvider({ children }) {
             id: `err-${Date.now()}`,
             type: "error",
             content: `❌ ${err.message}`,
-            timestamp: new Date().toLocaleTimeString("en-US", {
-              hour: "2-digit",
-              minute: "2-digit",
-            }),
+            timestamp: localTime,
+            rawDate: new Date().toISOString(),
           },
         ]);
       } finally {
@@ -146,37 +206,43 @@ export function ChatProvider({ children }) {
     [conversationId, isLoading, refreshConversations]
   );
 
-  const retry = useCallback((specificMessage = null) => {
-    if (isLoading || messages.length === 0) return;
+  // ── Retry a message ─────────────────────────────────────────────────────────
+  const retry = useCallback(
+    (specificMessage = null) => {
+      if (isLoading || messages.length === 0) return;
 
-    let textToResend;
-    let filesToResend;
+      let textToResend;
+      let filesToResend;
+      let urgentToResend;
+      let workerToResend;
 
-    if (specificMessage && specificMessage.type === "user") {
-      textToResend = specificMessage.originalText !== undefined ? specificMessage.originalText : specificMessage.content;
-      filesToResend = specificMessage.originalFiles || [];
-      // Do not slice the history if retrying an older message, just append to bottom
-      setTimeout(() => send(textToResend, filesToResend), 0);
-      return;
-    }
+      if (specificMessage && specificMessage.type === "user") {
+        textToResend = specificMessage.originalText ?? specificMessage.content;
+        filesToResend = specificMessage.originalFiles || [];
+        urgentToResend = specificMessage.is_urgent || false;
+        workerToResend = specificMessage.target_worker || null;
+        setTimeout(() => send(textToResend, filesToResend, urgentToResend, workerToResend), 0);
+        return;
+      }
 
-    // Default behavior: Find the last user message
-    const lastUserMsgIndex = [...messages].reverse().findIndex(m => m.type === "user");
-    if (lastUserMsgIndex === -1) return;
+      const lastUserMsgIndex = [...messages].reverse().findIndex((m) => m.type === "user");
+      if (lastUserMsgIndex === -1) return;
 
-    const actualIndex = messages.length - 1 - lastUserMsgIndex;
-    const lastUserMsg = messages[actualIndex];
+      const actualIndex = messages.length - 1 - lastUserMsgIndex;
+      const lastUserMsg = messages[actualIndex];
 
-    textToResend = lastUserMsg.originalText !== undefined ? lastUserMsg.originalText : lastUserMsg.content;
-    filesToResend = lastUserMsg.originalFiles || [];
+      textToResend = lastUserMsg.originalText ?? lastUserMsg.content;
+      filesToResend = lastUserMsg.originalFiles || [];
+      urgentToResend = lastUserMsg.is_urgent || false;
+      workerToResend = lastUserMsg.target_worker || null;
 
-    // Remove the last user message and any subsequent errors/AI messages
-    setMessages(prev => prev.slice(0, actualIndex));
+      setMessages((prev) => prev.slice(0, actualIndex));
+      setTimeout(() => send(textToResend, filesToResend, urgentToResend, workerToResend), 0);
+    },
+    [isLoading, messages, send]
+  );
 
-    // Defer the send call so it picks up the state update
-    setTimeout(() => send(textToResend, filesToResend), 0);
-  }, [isLoading, messages, send]);
-
+  // ── Remove a conversation ───────────────────────────────────────────────────
   const removeConversation = useCallback(
     async (convId) => {
       setDeletingIds((prev) => new Set([...prev, convId]));

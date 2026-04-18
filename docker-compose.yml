@@ -1,0 +1,69 @@
+version: '3.8'
+
+services:
+  eve-master:
+    build:
+      context: .
+      dockerfile: ./backend/Dockerfile
+    container_name: eve-master-controller
+    ports:
+      - "8001:8001"   # Workers on host machine register/heartbeat here directly
+    volumes:
+      # Mount the backend directory so you don't need to rebuild image on every code change
+      - ./backend:/app/backend
+      # Mount the frontend dist directory so FastAPI can serve the React frontend natively
+      - ./frontend/dist:/app/frontend/dist
+    env_file:
+      - ./backend/.env
+    environment:
+      - OLLAMA_HOST=http://host.docker.internal:11434
+      - TZ=Asia/Kolkata
+    # Only restart on crashes. This allows the frontend Kill Switch to shut down the container cleanly.
+    restart: on-failure
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+  # =========================================================
+  # NGINX (The Secure Edge Proxy Guard)
+  # =========================================================
+  eve-nginx:
+    image: nginx:latest
+    container_name: eve-security-shield
+    ports:
+      - "80:80"       # Opens the standard secure web port (HTTP -> HTTPS proxying target)
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    environment:
+      - TZ=Asia/Kolkata
+    depends_on:
+      - eve-master    # Nginx will patiently wait until your E.V.E. master is healthy before opening the front door
+    restart: on-failure
+
+  # =========================================================
+  # OBSERVABILITY STACK
+  # =========================================================
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: eve-prometheus
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+    environment:
+      - TZ=Asia/Kolkata
+    ports:
+      - "9090:9090"
+    restart: on-failure
+
+  grafana:
+    image: grafana/grafana:latest
+    container_name: eve-grafana
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning
+    environment:
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_USER=admin
+      - TZ=Asia/Kolkata
+    ports:
+      - "3001:3000"
+    depends_on:
+      - prometheus
+    restart: on-failure

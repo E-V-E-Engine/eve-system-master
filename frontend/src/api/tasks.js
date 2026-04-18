@@ -6,7 +6,10 @@ import { apiFetch } from "./client";
 
 
 async function apiFetchForm(path, formData) {
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const configuredUrl = import.meta.env.VITE_API_URL;
+  const API_BASE = (typeof window !== "undefined" && window.location.origin)
+    ? window.location.origin
+    : (configuredUrl || "http://parvathy.local");
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     credentials: "include",
@@ -18,7 +21,7 @@ async function apiFetchForm(path, formData) {
     try {
       const err = await res.json();
       message = err.detail || err.message || message;
-    } catch (_) {}
+    } catch (_) { }
     throw new Error(message);
   }
 
@@ -30,11 +33,34 @@ async function apiFetchForm(path, formData) {
  * @param {string}      message        User's text
  * @param {string|null} conversationId Existing conversation ID (null = new)
  * @param {File[]}      files          Optional attachments
+ * @param {boolean}     isUrgent       Mark as urgent task
+ * @param {string|null} clientTime     Local HH:MM time from browser — stored in
+ *                                     DB and echoed back so timestamps always
+ *                                     show the user's own timezone on reload.
  */
-export async function sendMessage(message, conversationId = null, files = []) {
+export async function sendMessage(
+  message,
+  conversationId = null,
+  files = [],
+  isUrgent = false,
+  clientTime = null,
+  targetWorker = null
+) {
   const form = new FormData();
   form.append("message", message);
   if (conversationId) form.append("conversation_id", conversationId);
+  if (isUrgent) form.append("is_urgent", "true");
+  if (targetWorker) form.append("target_worker", targetWorker);
+
+  // ✅ Always send a local time string so the backend can store and echo it.
+  // If the caller didn't supply one, generate it here as a safety fallback.
+  const timeToSend = clientTime || new Date().toLocaleTimeString("en-US", {
+    hour: "numeric",
+    minute: "2-digit",
+    hour12: true,
+  }).toLowerCase();
+  form.append("client_time", timeToSend);
+
   files.forEach((f) => form.append("files", f));
 
   return apiFetchForm("/api/tasks/message", form);

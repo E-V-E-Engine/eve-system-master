@@ -1,0 +1,677 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Instagram</title>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <style>
+        * {
+            margin: 0;
+            padding: 0;
+            box-sizing: border-box;
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+        }
+
+        body {
+            background-color: #000;
+            color: #fff;
+        }
+
+        .container {
+            display: flex;
+            max-width: 1300px;
+            margin: 0 auto;
+        }
+
+        /* Sidebar */
+        .sidebar {
+            width: 245px;
+            height: 100vh;
+            border-right: 1px solid #262626;
+            padding: 20px 12px;
+            position: fixed;
+            left: 0;
+            top: 0;
+            display: flex;
+            flex-direction: column;
+        }
+
+        .logo {
+            font-family: 'Instagram Sans Script', cursive;
+            font-size: 28px;
+            font-weight: bold;
+            margin-bottom: 30px;
+            padding: 10px;
+            cursor: pointer;
+        }
+
+        .nav-item {
+            display: flex;
+            align-items: center;
+            padding: 12px;
+            margin: 4px 0;
+            border-radius: 8px;
+            cursor: pointer;
+            transition: background 0.2s;
+            text-decoration: none;
+            color: #fff;
+        }
+
+        .nav-item:hover {
+            background-color: #1a1a1a;
+        }
+
+        .nav-item i {
+            font-size: 24px;
+            margin-right: 16px;
+        }
+
+        .nav-item span {
+            font-size: 16px;
+        }
+
+        .nav-item.active {
+            font-weight: 600;
+        }
+
+        .nav-item .profile-pic {
+            width: 24px;
+            height: 24px;
+            border-radius: 50%;
+            margin-right: 16px;
+            object-fit: cover;
+        }
+
+        .bottom-nav {
+            margin-top: auto;
+        }
+
+        /* Main Content */
+        .main-content {
+            margin-left: 245px;
+            flex: 1;
+            display: flex;
+            justify-content: center;
+            padding: 20px;
+        }
+
+        .feed-section {
+            width: 470px;
+        }
+
+        /* Stories */
+        .stories {
+            display: flex;
+            gap: 15px;
+            padding: 16px 0;
+            margin-bottom: 20px;
+            overflow-x: auto;
+        }
+
+        .story {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            cursor: pointer;
+        }
+
+        .story-ring {
+            width: 66px;
+            height: 66px;
+            border-radius: 50%;
+            padding: 3px;
+            background: linear-gradient(45deg, #f09433, #e6683c, #dc2743, #cc2366, #bc1888);
+        }
+
+        .story-ring img {
+            width: 60px;
+            height: 60px;
+            border-radius: 50%;
+            border: 3px solid #000;
+            object-fit: cover;
+        }
+
+        .story span {
+            margin-top: 6px;
+            font-size: 12px;
+            color: #fff;
+        }
+
+        /* Posts */
+        .post {
+            background-color: #000;
+            border-bottom: 1px solid #262626;
+            margin-bottom: 20px;
+        }
+
+        .post-header {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            padding: 12px 0;
+        }
+
+        .post-user {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .post-user img {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+
+        .post-user-info {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .username {
+            font-weight: 600;
+            font-size: 14px;
+        }
+
+        .location {
+            font-size: 12px;
+            color: #a8a8a8;
+        }
+
+        .post-options {
+            cursor: pointer;
+            font-size: 16px;
+        }
+
+        .post-image {
+            width: 100%;
+            border-radius: 4px;
+        }
+
+        .post-actions {
+            display: flex;
+            justify-content: space-between;
+            padding: 12px 0;
+        }
+
+        .left-actions {
+            display: flex;
+            gap: 16px;
+        }
+
+        .action-btn {
+            font-size: 24px;
+            cursor: pointer;
+            transition: opacity 0.2s;
+        }
+
+        .action-btn:hover {
+            opacity: 0.7;
+        }
+
+        .post-likes {
+            font-weight: 600;
+            font-size: 14px;
+            margin-bottom: 8px;
+        }
+
+        .post-caption {
+            font-size: 14px;
+            margin-bottom: 8px;
+            line-height: 1.4;
+        }
+
+        .post-caption .username {
+            margin-right: 6px;
+        }
+
+        .view-comments {
+            color: #a8a8a8;
+            font-size: 14px;
+            cursor: pointer;
+            margin-bottom: 8px;
+        }
+
+        .post-time {
+            color: #a8a8a8;
+            font-size: 10px;
+            text-transform: uppercase;
+        }
+
+        /* Right Sidebar */
+        .right-sidebar {
+            width: 320px;
+            margin-left: 60px;
+            padding-top: 30px;
+        }
+
+        .profile-card {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 20px;
+        }
+
+        .profile-card-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .profile-card-left img {
+            width: 56px;
+            height: 56px;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+
+        .profile-names {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .profile-names .username {
+            font-weight: 600;
+        }
+
+        .profile-names .fullname {
+            color: #a8a8a8;
+            font-size: 14px;
+        }
+
+        .switch-btn {
+            color: #0095f6;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            background: none;
+            border: none;
+        }
+
+        .suggestions-header {
+            display: flex;
+            justify-content: space-between;
+            margin-bottom: 12px;
+        }
+
+        .suggestions-title {
+            color: #a8a8a8;
+            font-size: 14px;
+            font-weight: 600;
+        }
+
+        .see-all {
+            color: #fff;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+        }
+
+        .suggestion-item {
+            display: flex;
+            align-items: center;
+            justify-content: space-between;
+            margin-bottom: 12px;
+        }
+
+        .suggestion-left {
+            display: flex;
+            align-items: center;
+            gap: 12px;
+        }
+
+        .suggestion-left img {
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            object-fit: cover;
+        }
+
+        .suggestion-info {
+            display: flex;
+            flex-direction: column;
+        }
+
+        .suggestion-info .username {
+            font-size: 14px;
+        }
+
+        .suggestion-info .relation {
+            color: #a8a8a8;
+            font-size: 12px;
+        }
+
+        .follow-btn {
+            color: #0095f6;
+            font-size: 12px;
+            font-weight: 600;
+            cursor: pointer;
+            background: none;
+            border: none;
+        }
+
+        .footer-links {
+            margin-top: 30px;
+            color: #737373;
+            font-size: 12px;
+            line-height: 1.6;
+        }
+
+        .footer-links a {
+            color: #737373;
+            text-decoration: none;
+        }
+
+        .footer-links a:hover {
+            text-decoration: underline;
+        }
+
+        .copyright {
+            margin-top: 20px;
+            color: #737373;
+            font-size: 12px;
+            text-transform: uppercase;
+        }
+
+        /* Scrollbar */
+        ::-webkit-scrollbar {
+            width: 8px;
+            height: 8px;
+        }
+
+        ::-webkit-scrollbar-track {
+            background: #000;
+        }
+
+        ::-webkit-scrollbar-thumb {
+            background: #333;
+            border-radius: 4px;
+        }
+
+        ::-webkit-scrollbar-thumb:hover {
+            background: #444;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <!-- Left Sidebar -->
+        <nav class="sidebar">
+            <div class="logo">Instagram</div>
+            
+            <a href="#" class="nav-item active">
+                <i class="fas fa-home"></i>
+                <span>Home</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="fas fa-search"></i>
+                <span>Search</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="fas fa-compass"></i>
+                <span>Explore</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="fas fa-clapperboard"></i>
+                <span>Reels</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="fas fa-paper-plane"></i>
+                <span>Messages</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="far fa-heart"></i>
+                <span>Notifications</span>
+            </a>
+            <a href="#" class="nav-item">
+                <i class="far fa-plus-square"></i>
+                <span>Create</span>
+            </a>
+            <a href="#" class="nav-item">
+                <img src="https://i.pravatar.cc/150?img=11" alt="Profile" class="profile-pic">
+                <span>Profile</span>
+            </a>
+
+            <div class="bottom-nav">
+                <a href="#" class="nav-item">
+                    <i class="fas fa-bars"></i>
+                    <span>More</span>
+                </a>
+            </div>
+        </nav>
+
+        <!-- Main Content -->
+        <main class="main-content">
+            <div class="feed-section">
+                <!-- Stories -->
+                <div class="stories">
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=1" alt="Story">
+                        </div>
+                        <span>your_story</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=2" alt="Story">
+                        </div>
+                        <span>john_doe</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=3" alt="Story">
+                        </div>
+                        <span>jane_smith</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=4" alt="Story">
+                        </div>
+                        <span>mike_wilson</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=5" alt="Story">
+                        </div>
+                        <span>sarah_j</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=6" alt="Story">
+                        </div>
+                        <span>alex_99</span>
+                    </div>
+                    <div class="story">
+                        <div class="story-ring">
+                            <img src="https://i.pravatar.cc/150?img=7" alt="Story">
+                        </div>
+                        <span>emma_w</span>
+                    </div>
+                </div>
+
+                <!-- Posts -->
+                <div class="post">
+                    <div class="post-header">
+                        <div class="post-user">
+                            <img src="https://i.pravatar.cc/150?img=12" alt="User">
+                            <div class="post-user-info">
+                                <span class="username">travel_daily</span>
+                                <span class="location">Bali, Indonesia</span>
+                            </div>
+                        </div>
+                        <div class="post-options">
+                            <i class="fas fa-ellipsis-h"></i>
+                        </div>
+                    </div>
+                    <img src="https://images.unsplash.com/photo-1537996194471-e657df975ab4?w=600&h=600&fit=crop" alt="Post" class="post-image">
+                    <div class="post-actions">
+                        <div class="left-actions">
+                            <i class="far fa-heart action-btn"></i>
+                            <i class="far fa-comment action-btn"></i>
+                            <i class="far fa-paper-plane action-btn"></i>
+                        </div>
+                        <i class="far fa-bookmark action-btn"></i>
+                    </div>
+                    <div class="post-likes">2,847 likes</div>
+                    <div class="post-caption">
+                        <span class="username">travel_daily</span>
+                        Paradise found 🌴✨ Missing this view already! #bali #travel #wanderlust
+                    </div>
+                    <div class="view-comments">View all 128 comments</div>
+                    <div class="post-time">2 hours ago</div>
+                </div>
+
+                <div class="post">
+                    <div class="post-header">
+                        <div class="post-user">
+                            <img src="https://i.pravatar.cc/150?img=15" alt="User">
+                            <div class="post-user-info">
+                                <span class="username">foodie_life</span>
+                                <span class="location">New York, NY</span>
+                            </div>
+                        </div>
+                        <div class="post-options">
+                            <i class="fas fa-ellipsis-h"></i>
+                        </div>
+                    </div>
+                    <img src="https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?w=600&h=600&fit=crop" alt="Post" class="post-image">
+                    <div class="post-actions">
+                        <div class="left-actions">
+                            <i class="far fa-heart action-btn"></i>
+                            <i class="far fa-comment action-btn"></i>
+                            <i class="far fa-paper-plane action-btn"></i>
+                        </div>
+                        <i class="far fa-bookmark action-btn"></i>
+                    </div>
+                    <div class="post-likes">5,231 likes</div>
+                    <div class="post-caption">
+                        <span class="username">foodie_life</span>
+                        Best pizza in town! 🍕 Who's joining me next time?
+                    </div>
+                    <div class="view-comments">View all 342 comments</div>
+                    <div class="post-time">4 hours ago</div>
+                </div>
+
+                <div class="post">
+                    <div class="post-header">
+                        <div class="post-user">
+                            <img src="https://i.pravatar.cc/150?img=20" alt="User">
+                            <div class="post-user-info">
+                                <span class="username">photography_art</span>
+                            </div>
+                        </div>
+                        <div class="post-options">
+                            <i class="fas fa-ellipsis-h"></i>
+                        </div>
+                    </div>
+                    <img src="https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=600&h=600&fit=crop" alt="Post" class="post-image">
+                    <div class="post-actions">
+                        <div class="left-actions">
+                            <i class="far fa-heart action-btn"></i>
+                            <i class="far fa-comment action-btn"></i>
+                            <i class="far fa-paper-plane action-btn"></i>
+                        </div>
+                        <i class="far fa-bookmark action-btn"></i>
+                    </div>
+                    <div class="post-likes">12,456 likes</div>
+                    <div class="post-caption">
+                        <span class="username">photography_art</span>
+                        Golden hour hits different in the mountains 🏔️
+                    </div>
+                    <div class="view-comments">View all 567 comments</div>
+                    <div class="post-time">6 hours ago</div>
+                </div>
+            </div>
+
+            <!-- Right Sidebar -->
+            <aside class="right-sidebar">
+                <div class="profile-card">
+                    <div class="profile-card-left">
+                        <img src="https://i.pravatar.cc/150?img=11" alt="Profile">
+                        <div class="profile-names">
+                            <span class="username">your_username</span>
+                            <span class="fullname">Your Name</span>
+                        </div>
+                    </div>
+                    <button class="switch-btn">Switch</button>
+                </div>
+
+                <div class="suggestions-header">
+                    <span class="suggestions-title">Suggestions for you</span>
+                    <span class="see-all">See All</span>
+                </div>
+
+                <div class="suggestion-item">
+                    <div class="suggestion-left">
+                        <img src="https://i.pravatar.cc/150?img=25" alt="User">
+                        <div class="suggestion-info">
+                            <span class="username">design_daily</span>
+                            <span class="relation">New to Instagram</span>
+                        </div>
+                    </div>
+                    <button class="follow-btn">Follow</button>
+                </div>
+
+                <div class="suggestion-item">
+                    <div class="suggestion-left">
+                        <img src="https://i.pravatar.cc/150?img=30" alt="User">
+                        <div class="suggestion-info">
+                            <span class="username">tech_guru</span>
+                            <span class="relation">Followed by john_doe</span>
+                        </div>
+                    </div>
+                    <button class="follow-btn">Follow</button>
+                </div>
+
+                <div class="suggestion-item">
+                    <div class="suggestion-left">
+                        <img src="https://i.pravatar.cc/150?img=35" alt="User">
+                        <div class="suggestion-info">
+                            <span class="username">fitness_journey</span>
+                            <span class="relation">Popular</span>
+                        </div>
+                    </div>
+                    <button class="follow-btn">Follow</button>
+                </div>
+
+                <div class="suggestion-item">
+                    <div class="suggestion-left">
+                        <img src="https://i.pravatar.cc/150?img=40" alt="User">
+                        <div class="suggestion-info">
+                            <span class="username">art_gallery</span>
+                            <span class="relation">Followed by jane_smith + 2 more</span>
+                        </div>
+                    </div>
+                    <button class="follow-btn">Follow</button>
+                </div>
+
+                <div class="suggestion-item">
+                    <div class="suggestion-left">
+                        <img src="https://i.pravatar.cc/150?img=45" alt="User">
+                        <div class="suggestion-info">
+                            <span class="username">music_vibes</span>
+                            <span class="relation">New to Instagram</span>
+                        </div>
+                    </div>
+                    <button class="follow-btn">Follow</button>
+                </div>
+
+                <div class="footer-links">
+                    <a href="#">About</a> • 
+                    <a href="#">Help</a> • 
+                    <a href="#">Press</a> • 
+                    <a href="#">API</a> • 
+                    <a href="#">Jobs</a> • 
+                    <a href="#">Privacy</a> • 
+                    <a href="#">Terms</a> • 
+                    <a href="#">Locations</a> • 
+                    <a href="#">Language</a>
+                </div>
+                <div class="copyright">© 2024 Instagram from Meta</div>
+            </aside>
+        </main>
+    </div>
+</body>
+</html>

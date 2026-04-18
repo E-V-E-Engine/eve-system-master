@@ -13,13 +13,14 @@ import { apiFetch } from "../../api/client";
 function resolveUrl(url) {
   if (!url) return null;
   if (url.startsWith("http")) return url;
+  if (url.startsWith("data:")) return url;
   // Construct API base dynamically
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE = import.meta.env.VITE_API_URL || "";
   return `${API_BASE}${url}`;
 }
 
 export default function UserProfile({ onClose }) {
-  const { profile, saveProfile, saveAvatar } = useAuth();
+  const { profile, saveProfile, saveAvatar, removeAvatar } = useAuth();
 
   const [form, setForm] = useState({
     full_name: "",
@@ -89,6 +90,19 @@ export default function UserProfile({ onClose }) {
     } finally {
       setAvatarLoading(false);
       if (fileRef.current) fileRef.current.value = "";
+    }
+  };
+
+  const handleRemoveAvatar = async () => {
+    setAvatarLoading(true);
+    setError("");
+    try {
+      await removeAvatar();
+      setPreviewUrl(null);
+    } catch (err) {
+      setError(err.message || "Failed to remove avatar");
+    } finally {
+      setAvatarLoading(false);
     }
   };
 
@@ -182,6 +196,20 @@ export default function UserProfile({ onClose }) {
               <Mail size={11} />
               {profile?.email}
             </div>
+            {previewUrl && (
+              <button 
+                type="button" 
+                onClick={handleRemoveAvatar}
+                style={{ 
+                  background: "none", border: "none", color: "rgba(255,255,255,0.4)", 
+                  fontSize: "12px", cursor: "pointer", marginTop: "6px", padding: 0 
+                }}
+                onMouseOver={(e) => e.target.style.color = "rgba(255,60,60,0.8)"}
+                onMouseOut={(e) => e.target.style.color = "rgba(255,255,255,0.4)"}
+              >
+                Remove photo
+              </button>
+            )}
           </div>
         </div>
 

@@ -50,6 +50,9 @@ def _agent_filter(line: str, agent: str) -> bool:
     a = agent.lower()
     if a == "documentation":
         return "[documentation]" in l or "[doc]" in l
+    if a == "operator":
+        # Match [operator] AND @-suffixed variants like [operator-alpha@237]
+        return "[operator" in l
     if a == "misc":
         # Everything NOT stamped with a known worker prefix:
         # master controller output, startup messages, capture threads, etc.
@@ -58,6 +61,7 @@ def _agent_filter(line: str, agent: str) -> bool:
             or "[documentation]" in l
             or "[doc]" in l
             or "[analysis]" in l
+            or "[operator" in l   # catches [operator] and [operator-alpha@237]
         )
     return f"[{a}]" in l
 
@@ -349,10 +353,11 @@ _perf_metrics_cache: dict = {"data": {}, "ts": 0}
 # Cache for master queue — refresh every 5 seconds
 _master_queue_cache: dict = {"data": ({}, {}), "ts": 0}
 
-# Map DB capability name → frontend agent id used in dashboardReducer.js
+# Map DB capability name → frontend agent id used in AgentsHub.jsx
+# IMPORTANT: these must exactly match the 'id' fields in AgentsHub.jsx agent list
 _CAP_TO_FRONTEND_ID = {
-    "coding": "code",
-    "documentation": "doc",
+    "coding": "coding",
+    "documentation": "documentation",
     "analysis": "analysis",
 }
 
@@ -487,8 +492,8 @@ def get_agents_metrics():
     and live master-controller queue stats."""
     global _agents_metrics_cache
     now = _time.time()
-    # Increased cache to 30s to reduce DB connection exhaustion on Aiven free-tier
-    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 30:
+    # Cache TTL matches frontend polling interval (5s) for responsive CPU/metric graphs
+    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 5:
         return _agents_metrics_cache["data"]
 
     # Pre-emptively update timestamp to prevent cache stampedes under heavy simultaneous load
@@ -520,7 +525,9 @@ def get_agents_metrics():
         cur.execute(
             """
             SELECT agent_id, agent_name, capability, status,
-                   last_heartbeat, cpu_usage, memory_usage,
+                   last_heartbeat, 
+                   EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_heartbeat)) AS hb_age_s,
+                   cpu_usage, memory_usage,
                    COALESCE(avg_execution_time, 0) AS avg_execution_time
             FROM ai_agents
             WHERE LOWER(capability) != 'gemini'
@@ -544,15 +551,24 @@ def get_agents_metrics():
             queue_agent_status = queue_agent_info.get("status", "idle") if isinstance(queue_agent_info, dict) else "idle"
             queue_has_task = queue_agent_info.get("current_task") if isinstance(queue_agent_info, dict) else None
 
-            # Also check diagnostics worker_health status
-            live_status = cap_statuses.get(cap, agent.get("status", "idle"))
-
             # Detect busy from any source
+            db_status = agent.get("status", "idle")
+            
+            # If the agent is dead (no heartbeat in >45s), ignore its DB 'busy' state
+            is_dead = False
+            hb_age = agent.get("hb_age_s")
+            if hb_age is not None and hb_age > 45:
+                db_status = "idle"
+                is_dead = True
+
+            # Also check diagnostics worker_health status
+            live_status = cap_statuses.get(cap, db_status)
+
             is_busy = (
                 live_status == "busy"
                 or queue_agent_status == "busy"
                 or bool(queue_has_task)
-                or agent.get("status") == "busy"
+                or db_status == "busy"
             )
             if active_tasks == 0 and is_busy:
                 active_tasks = 1
@@ -577,9 +593,12 @@ def get_agents_metrics():
 
             # ── State: prefer live master data, fall back to DB status ────
             state = "Executing" if is_busy else "Idle"
-
-            health = "healthy" if agent.get("status") in ("idle", "busy", "active") else "warning"
-
+            health = "healthy" if agent.get("status") in ("idle", "busy", "active", "online") else "warning"
+            
+            if is_dead:
+                state = "Offline"
+                health = "offline"
+                
             result.append({
                 # Use a deterministic frontend id so reducer matching works
                 "id": _CAP_TO_FRONTEND_ID.get(cap, cap),
@@ -590,8 +609,8 @@ def get_agents_metrics():
                 "activeTasks": active_tasks,
                 "avgResponseTime": avg_rt_ms,
                 "successRate": round(float(success_rate), 1),
-                "cpuUtilization": float(agent.get("cpu_usage") or 0),
-                "memoryUsage": float(agent.get("memory_usage") or 0),
+                "cpuUtilization": 0.0 if is_dead else float(agent.get("cpu_usage") or 0),
+                "memoryUsage": 0.0 if is_dead else float(agent.get("memory_usage") or 0),
                 "description": f"Specializes in {cap}",
             })
 
@@ -756,16 +775,19 @@ def get_worker_status():
             if r2.ok:
                 diag = r2.json()
                 result["diagnostics"] = diag
-                worker_health = diag.get("worker_health", {})
+                worker_health_report = diag.get("worker_health", {})
+                workers_dict = worker_health_report.get("workers", {})
                 workers_detail = []
-                for worker_id, info in worker_health.items():
+                for worker_id, info in workers_dict.items():
                     if isinstance(info, dict):
                         workers_detail.append({
                             "id": worker_id,
-                            "status": info.get("health_status", "unknown"),
+                            "name": worker_id,
+                            "specialization": worker_id.split("-")[-1].lower() if "-" in worker_id else worker_id,
+                            "status": info.get("status", "unknown"),
                             "consecutive_failures": info.get("consecutive_failures", 0),
                             "total_failures": info.get("total_failures", 0),
-                            "last_seen": info.get("last_heartbeat"),
+                            "last_seen": info.get("last_heartbeat_ago"),
                             "task_status": info.get("status", "idle"),
                         })
                 result["workers"] = workers_detail

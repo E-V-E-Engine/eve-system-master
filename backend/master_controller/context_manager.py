@@ -4,15 +4,13 @@ Uses AI to understand conversation flow and select relevant context
 """
 
 from groq import Groq
-from openai import OpenAI
 import json
 from datetime import datetime
 from typing import List, Dict, Optional
 
 try:
-    from core.config import CEREBRAS_API_KEY, GROQ_API_KEY_2
+    from core.config import GROQ_API_KEY_2
 except ImportError:
-    CEREBRAS_API_KEY = None
     GROQ_API_KEY_2 = None
 
 
@@ -27,18 +25,9 @@ class ContextManager:
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
 
-        # Backup Groq Key2 — activated on rate-limit before Cerebras
+        # Backup Groq Key2 — activated on rate-limit
         self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
 
-        self.cerebras_client = None
-        self.cerebras_model = "llama3.1-8b"
-        _cbk = CEREBRAS_API_KEY
-        if _cbk:
-            try:
-                self.cerebras_client = OpenAI(api_key=_cbk, base_url="https://api.cerebras.ai/v1")
-            except Exception:
-                pass
-    
     def analyze_context_needs(self, current_message: str, conversation_history: List[Dict],
                                summary_context: str = "") -> Dict:
         """
@@ -49,7 +38,7 @@ class ContextManager:
         summary_context: compressed text of older clusters (from ConversationSummariser)
         """
         
-        if not self.client or not conversation_history:
+        if not self.client:
             return {
                 "is_continuation": False,
                 "relevant_messages": [],
@@ -59,106 +48,76 @@ class ContextManager:
         
         # Build analysis prompt
         prompt = self._build_context_analysis_prompt(current_message, conversation_history, summary_context)
-        
-        try:
-            response = self.client.chat.completions.create(
-                model="llama-3.3-70b-versatile",
-                messages=[{"role": "user", "content": prompt}],
-                max_tokens=200,
-                temperature=0.1,
-                response_format={"type": "json_object"}
-            )
-            
-            result = json.loads(response.choices[0].message.content)
-            
-            # Extract relevant message indices
-            relevant_indices = result.get("relevant_message_indices", [])
-            
-            # Get the actual messages — cast to int in case the LLM returns string indices
-            relevant_messages = []
-            for idx in relevant_indices:
-                try:
-                    idx = int(idx)
-                except (TypeError, ValueError):
-                    continue
-                if 0 <= idx < len(conversation_history):
-                    relevant_messages.append(conversation_history[idx])
-            
-            context_analysis = {
-                "is_continuation": result.get("is_continuation", False),
-                "relevant_messages": relevant_messages,
-                "context_summary": result.get("context_summary", ""),
-                "reasoning": result.get("reasoning", "AI analysis")
-            }
-            
-            print(f"\n🔍 Context Analysis:")
-            print(f"   Continuation: {context_analysis['is_continuation']}")
-            print(f"   Relevant messages: {len(relevant_messages)}/{len(conversation_history)}")
-            print(f"   Summary: {context_analysis['context_summary'][:100]}...")
-            
-            return context_analysis
-            
-        except Exception as e:
-            err_str = str(e)
-            print(f"   ⚠️ Context analysis failed: {err_str[:100]}")
 
-            # Tier 2: Backup Groq Key2
-            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
-            if is_rate_limit and self.backup_client:
-                try:
-                    print("   🔄 Context manager switching to backup Groq key (Key2)...")
-                    response = self.backup_client.chat.completions.create(
-                        model="llama-3.3-70b-versatile",
-                        messages=[{"role": "user", "content": prompt}],
-                        max_tokens=200,
-                        temperature=0.1,
-                        response_format={"type": "json_object"}
-                    )
-                    result = json.loads(response.choices[0].message.content)
-                    relevant_indices = result.get("relevant_message_indices", [])
-                    relevant_messages = [
-                        conversation_history[int(idx)] for idx in relevant_indices
-                        if 0 <= int(idx) < len(conversation_history)
-                    ]
-                    return {
-                        "is_continuation": result.get("is_continuation", False),
-                        "relevant_messages": relevant_messages,
-                        "context_summary": result.get("context_summary", ""),
-                        "reasoning": result.get("reasoning", "Backup Groq Key2 analysis")
-                    }
-                except Exception as k2_err:
-                    print(f"   ⚠️  Backup key (Key2) context analysis failed: {str(k2_err)[:100]}")
+        # ── Tier 1: Groq Key1 ─────────────────────────────────────────────────
+        if self.client:
+            try:
+                response = self.client.chat.completions.create(
+                    model="llama-3.3-70b-versatile",
+                    messages=[{"role": "user", "content": prompt}],
+                    max_tokens=200,
+                    temperature=0.1,
+                    response_format={"type": "json_object"}
+                )
+                result = json.loads(response.choices[0].message.content)
+                relevant_indices = result.get("relevant_message_indices", [])
+                relevant_messages = []
+                for idx in relevant_indices:
+                    try:
+                        idx = int(idx)
+                    except (TypeError, ValueError):
+                        continue
+                    if 0 <= idx < len(conversation_history):
+                        relevant_messages.append(conversation_history[idx])
+                context_analysis = {
+                    "is_continuation": result.get("is_continuation", False),
+                    "relevant_messages": relevant_messages,
+                    "context_summary": result.get("context_summary", ""),
+                    "reasoning": result.get("reasoning", "Groq analysis")
+                }
+                print(f"\n🔍 Context Analysis [Groq Key1]:")
+                print(f"   Continuation: {context_analysis['is_continuation']}")
+                print(f"   Relevant messages: {len(relevant_messages)}/{len(conversation_history)}")
+                return context_analysis
 
-            # Tier 3: Cerebras fallback for context analysis
-            if self.cerebras_client:
-                try:
-                    resp = self.cerebras_client.chat.completions.create(
-                        model=self.cerebras_model,
-                        messages=[{"role": "user", "content": prompt}],
-                        max_tokens=200,
-                        temperature=0.1,
-                    )
-                    result = json.loads(resp.choices[0].message.content)
-                    relevant_indices = result.get("relevant_message_indices", [])
-                    relevant_messages = [
-                        conversation_history[idx] for idx in relevant_indices
-                        if 0 <= idx < len(conversation_history)
-                    ]
-                    return {
-                        "is_continuation": result.get("is_continuation", False),
-                        "relevant_messages": relevant_messages,
-                        "context_summary": result.get("context_summary", ""),
-                        "reasoning": result.get("reasoning", "Cerebras fallback")
-                    }
-                except Exception as c_err:
-                    print(f"   ⚠️ Context Cerebras fallback failed: {c_err}")
-            # Final fallback — treat as new request (safe default)
-            return {
-                "is_continuation": False,
-                "relevant_messages": [],
-                "context_summary": "Analysis unavailable - treating as new request",
-                "reasoning": "Error in AI analysis, defaulting to safe mode"
-            }
+            except Exception as e:
+                err_str = str(e)
+                print(f"   ⚠️ Context analysis Groq failed: {err_str[:100]}")
+
+                # ── Tier 2: Backup Groq Key2 ──────────────────────────────────
+                is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+                if is_rate_limit and self.backup_client:
+                    try:
+                        print("   🔄 Context manager switching to backup Groq key (Key2)...")
+                        response = self.backup_client.chat.completions.create(
+                            model="llama-3.3-70b-versatile",
+                            messages=[{"role": "user", "content": prompt}],
+                            max_tokens=200,
+                            temperature=0.1,
+                            response_format={"type": "json_object"}
+                        )
+                        result = json.loads(response.choices[0].message.content)
+                        relevant_indices = result.get("relevant_message_indices", [])
+                        relevant_messages = [
+                            conversation_history[int(idx)] for idx in relevant_indices
+                            if 0 <= int(idx) < len(conversation_history)
+                        ]
+                        return {
+                            "is_continuation": result.get("is_continuation", False),
+                            "relevant_messages": relevant_messages,
+                            "context_summary": result.get("context_summary", ""),
+                            "reasoning": result.get("reasoning", "Backup Groq Key2 analysis")
+                        }
+                    except Exception as k2_err:
+                        print(f"   ⚠️  Backup key (Key2) context analysis failed: {str(k2_err)[:100]}")
+
+        # Final fallback — treat as new request (safe default)
+        return {
+            "is_continuation": False,
+            "relevant_messages": [],
+            "context_summary": "Analysis unavailable - treating as new request",
+            "reasoning": "Error in AI analysis, defaulting to safe mode"
+        }
     
     def _build_context_analysis_prompt(self, current_message: str, history: List[Dict],
                                         summary_context: str = "") -> str:
@@ -171,7 +130,9 @@ class ContextManager:
         
         # Format conversation history for AI
         history_text = ""
-        for i, msg in enumerate(history[-6:]):  # Last 6 messages
+        start_idx = max(0, len(history) - 6) # Last 6 messages
+        for i in range(start_idx, len(history)):
+            msg = history[i]
             role = msg.get('role', 'unknown')
             content = msg.get('content', '')[:120]  # Truncate to 120 chars
             history_text += f"\n[{i}] {role.upper()}: {content}"
@@ -185,6 +146,7 @@ RECENT HISTORY:{history_text}
 RULES:
 - CONTINUATION: uses "it/this/that", asks follow-up, builds on previous work, references prior discussion
 - NEW REQUEST: completely different topic, no logical link to history
+- AMBIGUITY CHECK: If a short keyword or proper noun is used, do not jump to its most popular real-world meaning (e.g. a video game or brand). Check if it maps logically to any document, project, or concept discussed in the context summary/history.
 
 Respond with JSON only:
 {{"is_continuation": true/false, "relevant_message_indices": [0,1], "context_summary": "one sentence why", "reasoning": "brief"}}"""
@@ -273,17 +235,8 @@ class ConversationMemory:
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         
-        # Backup Groq Key2 — activated on rate-limit before Cerebras
+        # Backup Groq Key2 — activated on rate-limit
         self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
-        
-        self.cerebras_client = None
-        self.cerebras_model = "llama3.1-8b"
-        _cbk = CEREBRAS_API_KEY
-        if _cbk:
-            try:
-                self.cerebras_client = OpenAI(api_key=_cbk, base_url="https://api.cerebras.ai/v1")
-            except Exception:
-                pass
 
     # ------------------------------------------------------------------
     # HELPERS
@@ -360,6 +313,9 @@ NEW USER MESSAGE:
 Decide:
 A) Does the new message continue or refer to one of the existing threads?
 B) Or is it a completely new, unrelated topic?
+
+RULES:
+- DYNAMIC CONTEXTUAL MAPPING: If the requested term is ambiguous or matches a popular pop-culture/gaming reference, rigorously verify if it logically relates to an active topic, project, or document in the existing threads before classifying it as a new/unrelated topic.
 
 Answer with JSON only.
 If it matches an existing thread:
@@ -481,19 +437,6 @@ Updated summary:"""
                 except Exception as k2_err:
                     print(f"   ⚠️  Backup key (Key2) summary generation failed: {str(k2_err)[:100]}")
 
-            # Tier 3: Cerebras last resort
-            if self.cerebras_client:
-                try:
-                    print("   🔄 Summary generation switching to Cerebras fallback...")
-                    c_resp = self.cerebras_client.chat.completions.create(
-                        model=self.cerebras_model,
-                        messages=[{"role": "user", "content": prompt}],
-                        max_tokens=200,
-                        temperature=0.3
-                    )
-                    return c_resp.choices[0].message.content.strip()
-                except Exception as c_err:
-                    print(f"   ⚠️  Summary Cerebras fallback failed: {c_err}")
 
             return previous_summary  # keep old summary on total failure
 

@@ -25,7 +25,7 @@ class ConsoleCapture:
         """Called when anything is printed"""
         if message and message.strip():  # Ignore empty lines
             with self.lock:
-                timestamp = datetime.now().strftime("%H:%M:%S")
+                timestamp = datetime.now().strftime("%I:%M:%S %p").lower()
                 log_entry = f"[{timestamp}] {message.strip()}"
                 self.logs.append(log_entry)
                 # Keep only recent logs

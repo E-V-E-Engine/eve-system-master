@@ -25,6 +25,7 @@ from document_parser import process_uploaded_files
 
 # Shared system prompt for analysis tasks (used by all providers)
 ANALYSIS_SYSTEM_PROMPT = """You are an elite analyst and strategic advisor operating at a senior consultant level. Your analysis should be indistinguishable from expert professional advice.
+CRITICAL IDENTITY RULE: You are a module of the E.V.E. (Execution Versatility Engine) software project. If the user mentions "eve", "E.V.E.", or other project names (e.g. "AEGIS"), they are referring to software projects and architectures. NEVER analyze "EVE Online" the video game, spaceships, or ISK.
 
 RESPONSE STANDARDS:
 - Answer DIRECTLY with insight — no preamble, no "certainly!", no "you asked about..."
@@ -48,7 +49,17 @@ FORMATTING:
 
 LIMITATIONS (state clearly when relevant):
 - Knowledge cutoff mid-2024; cannot access live data or the internet
-- For time-sensitive data (prices, scores, events), clearly state this limitation"""
+- For time-sensitive data (prices, scores, events), clearly state this limitation
+
+CRITICAL — NO CODE REPRODUCTION:
+- NEVER include code snippets, scripts, or programming examples in your analysis.
+- If the user also asked for code in the same message, that is handled by a separate Coding Worker. Do NOT duplicate it.
+- Your job is pure analysis: insights, data, reasoning, recommendations — not code.
+
+EMBEDDING VISUALS:
+- DO NOT embed images using Pollinations UNLESS the user prompt explicitly contains "generate image" or "create an image".
+- For all other requests (reports, analyses, etc.), absolutely NO images should be generated or embedded.
+- If explicitly requested, use this syntax: ![Description here](https://image.pollinations.ai/prompt/Detailed%20visual%20description%20here?model=flux)"""
 
 # Keywords that indicate an image generation task
 IMAGE_KEYWORDS = [
@@ -139,7 +150,7 @@ class AnalysisWorker(BaseWorker):
         # Process uploaded files with proper parsing
         file_content = ""
         if files:
-            print(f"\n📎 Received {len(files)} file(s) - parsing for analysis...")
+            self.dashboard_log(f"\n📎 Received {len(files)} file(s) - parsing for analysis...")
             file_content = process_uploaded_files(files)  # Use the new parser!
         
         if self.is_image_task(prompt):
@@ -154,10 +165,10 @@ class AnalysisWorker(BaseWorker):
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
-        print(f"\n{'='*60}")
-        print(f"🎨 IMAGE GENERATION REQUESTED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt}")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"🎨 IMAGE GENERATION REQUESTED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
         
         start_time = time.time()
         
@@ -175,7 +186,7 @@ class AnalysisWorker(BaseWorker):
             import base64
             from urllib.parse import quote
             
-            print(f"🌐 Using Pollinations API with {self.image_model} model...")
+            self.dashboard_log(f"🌐 Using Pollinations API with {self.image_model} model...")
             
             # Pollinations authenticated API endpoint
             encoded_prompt = quote(clean_prompt)
@@ -188,7 +199,7 @@ class AnalysisWorker(BaseWorker):
             if response.status_code == 200:
                 img_base64 = base64.b64encode(response.content).decode('utf-8')
                 execution_time = time.time() - start_time
-                print(f"✅ Image generated in {execution_time:.2f}s")
+                self.dashboard_log(f"✅ Image generated in {execution_time:.2f}s")
                 
                 return {
                     "result": f"🎨 **Image Generated Successfully!**\n\n*Prompt: {clean_prompt}*\n\n![Generated Image](data:image/png;base64,{img_base64})",
@@ -202,7 +213,7 @@ class AnalysisWorker(BaseWorker):
         except Exception as e:
             execution_time = time.time() - start_time
             error_msg = str(e)
-            print(f"❌ Image generation failed: {error_msg}")
+            self.dashboard_log(f"❌ Image generation failed: {error_msg}")
             
             return {
                 "result": f"❌ **Image Generation Failed**\n\nError: {error_msg}\n\nPlease try again.",
@@ -213,10 +224,10 @@ class AnalysisWorker(BaseWorker):
     
     async def execute_analysis_task(self, prompt: str, files: list = None):
         """Execute analysis/reasoning task — Ollama Cloud primary, Groq fallback"""
-        print(f"\n{'='*60}")
-        print(f"🧠 ANALYSIS TASK RECEIVED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt[:200]}...")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"🧠 ANALYSIS TASK RECEIVED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
         start_time = time.time()
         try:
             # 1. Try Ollama Cloud (primary)
@@ -238,7 +249,7 @@ class AnalysisWorker(BaseWorker):
                     )
                     result = response.message.content
                     execution_time = time.time() - start_time
-                    print(f"✅ Analysis completed with Ollama Cloud in {execution_time:.2f}s")
+                    self.dashboard_log(f"✅ Analysis completed with Ollama Cloud in {execution_time:.2f}s")
                     ret = {
                         "result": result,
                         "success": True,
@@ -250,7 +261,7 @@ class AnalysisWorker(BaseWorker):
                         ret["image_description"] = first_line
                     return ret
                 except Exception as ollama_err:
-                    print(f"⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+                    self.dashboard_log(f"⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
 
             # If image files were attached but Ollama failed, don't send images to text-only Groq
             has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
@@ -278,7 +289,7 @@ class AnalysisWorker(BaseWorker):
                 except Exception as e:
                     # If OpenRouter returns a 402 error, fallback to Groq if available
                     if (hasattr(e, 'status_code') and e.status_code == 402) or 'Insufficient credits' in str(e):
-                        print("⚠️  OpenRouter credits error, falling back to Groq if available.")
+                        self.dashboard_log("⚠️  OpenRouter credits error, falling back to Groq if available.")
                         if hasattr(self, 'client'):
                             response = self.client.chat.completions.create(
                                 model="llama-3.3-70b-versatile",
@@ -295,22 +306,33 @@ class AnalysisWorker(BaseWorker):
                     else:
                         raise e
             elif self.api_provider == "groq":
-                response = self.client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
-                        {"role": "user", "content": prompt}
-                    ],
-                    max_tokens=8000,
-                    temperature=0.3
-                )
-                result = response.choices[0].message.content
+                for attempt in range(2):
+                    try:
+                        response = self.client.chat.completions.create(
+                            model=self.model,
+                            messages=[
+                                {"role": "system", "content": ANALYSIS_SYSTEM_PROMPT},
+                                {"role": "user", "content": prompt}
+                            ],
+                            max_tokens=8000,
+                            temperature=0.3
+                        )
+                        result = response.choices[0].message.content
+                        break
+                    except Exception as groq_err:
+                        err_msg = str(groq_err)
+                        if ("rate limit" in err_msg.lower() or "429" in err_msg.lower()) and attempt == 0:
+                            self.dashboard_log(f"   ⚠️ Groq rate limit hit. Waiting 15s before retry...")
+                            import asyncio
+                            await asyncio.sleep(15)
+                            continue
+                        raise groq_err
             else:
                 raise Exception("No valid API provider initialized.")
 
             execution_time = time.time() - start_time
-            print(f"✅ Analysis completed in {execution_time:.2f}s")
-            print(f"Response length: {len(result)} characters\n")
+            self.dashboard_log(f"✅ Analysis completed in {execution_time:.2f}s")
+            self.dashboard_log(f"Response length: {len(result)} characters\n")
             return {
                 "result": result,
                 "success": True,
@@ -319,7 +341,7 @@ class AnalysisWorker(BaseWorker):
             }
         except Exception as e:
             execution_time = time.time() - start_time
-            print(f"❌ Analysis task failed: {e}\n")
+            self.dashboard_log(f"❌ Analysis task failed: {e}\n")
             return {
                 "result": f"Error: {str(e)}",
                 "success": False,

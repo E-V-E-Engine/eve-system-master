@@ -1,17 +1,13 @@
 // api/client.js
 //
-// FIXED: API_BASE is read from the VITE_API_URL environment variable so the
-// frontend works in production without a code change.
-//
-// Add to your frontend .env (development):
-//   VITE_API_URL=http://localhost:8000
-//
-// Add to your production .env / hosting dashboard:
-//   VITE_API_URL=https://your-production-api.com
-//
-// Falls back to http://localhost:8000 so nothing breaks if the env var is missing.
+// FIXED: API_BASE is dynamically set to the current browser's origin so that
+// accessing the EVE system via IP address on a phone automatically routes
+// API calls to that same IP, avoiding "Failed to Fetch" and CORS errors.
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const configuredUrl = import.meta.env.VITE_API_URL;
+const API_BASE = (typeof window !== "undefined" && window.location.origin) 
+  ? window.location.origin 
+  : (configuredUrl || "http://parvathy.local");
 
 export async function apiFetch(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {

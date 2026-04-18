@@ -385,6 +385,7 @@ export default function AuthComponent() {
   const [formData, setFormData] = useState({ email: "", password: "", confirmPassword: "" });
   const [termsAccepted, setTermsAccepted] = useState(false);
   const [termsTouched, setTermsTouched] = useState(false);
+  const [apiError, setApiError] = useState("");
 
   const navigate = useNavigate();
   const { signIn } = useAuth();
@@ -396,12 +397,14 @@ export default function AuthComponent() {
     setTouched({ email: false, password: false, confirm: false });
     setTermsAccepted(false);
     setTermsTouched(false);
+    setApiError("");
   };
 
   const handleInputChange = (e) => {
     const { name, value } = e.target;
     setFormData({ ...formData, [name]: value });
     setTouched({ ...touched, [name === "confirmPassword" ? "confirm" : name]: true });
+    setApiError("");
   };
 
   const emailOk = isValidEmail(formData.email);
@@ -421,11 +424,11 @@ export default function AuthComponent() {
       try {
         const data = await login(formData.email, formData.password);
         await signIn(data);
-        toast.success("Login successful!");
+        // Don't toast on login, just navigate smoothly
         resetForm();
-        setTimeout(() => navigate("/dashboard"), 500);
+        setTimeout(() => navigate("/dashboard"), 300);
       } catch (err) {
-        toast.error(err.message || "Something went wrong!");
+        setApiError(err.message || "Invalid credentials. Please try again.");
       } finally {
         setLoading(false);
       }
@@ -457,9 +460,9 @@ export default function AuthComponent() {
     try {
       const data = await register(pendingEmail, pendingPassword);
       await signIn(data);
-      toast.success("Account created!");
+      // Smooth internal transition without toast
       resetForm();
-      setTimeout(() => navigate("/dashboard"), 500);
+      setTimeout(() => navigate("/dashboard"), 300);
     } catch (err) {
       toast.error(err.message || "Registration failed");
     } finally {
@@ -530,6 +533,17 @@ export default function AuthComponent() {
                 : "Join the E.V.E. community today"}
             </p>
           </div>
+
+          {apiError && (
+            <div className="api-error-box">
+              <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="12" y1="8" x2="12" y2="12"></line>
+                <line x1="12" y1="16" x2="12.01" y2="16"></line>
+              </svg>
+              <span>{apiError}</span>
+            </div>
+          )}
 
           <div className="fields">
             {/* Email */}

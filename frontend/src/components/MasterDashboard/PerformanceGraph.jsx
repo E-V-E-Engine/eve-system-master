@@ -48,7 +48,7 @@ const PerformanceGraph = ({ agents, selectedMetric, visibleAgents, onMetricChang
           <h2 className="text-lg font-semibold tracking-widest uppercase text-cyan-400 glow-text">
             Real-Time Performance
           </h2>
-          <p className="text-xs text-slate-400 mt-1">Rolling 60-second window • 500ms refresh</p>
+          <p className="text-xs text-slate-400 mt-1">Rolling 60-second window • 5s refresh</p>
         </div>
         <div className="flex items-center gap-3">
           <span className="text-xs text-slate-400 uppercase tracking-wider">Metric:</span>

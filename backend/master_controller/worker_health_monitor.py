@@ -175,10 +175,16 @@ class WorkerHealthMonitor:
 
     def _monitor_loop(self):
         """Background loop — periodically refreshes health status for all workers."""
+        from core.database import cleanup_dead_agents
         while self.monitoring_active:
             time.sleep(5)
             for worker_id in list(self.worker_health.keys()):
                 self.check_worker_health(worker_id)
+                
+            try:
+                cleanup_dead_agents()
+            except Exception as e:
+                print(f"   ⚠️ Database error during dead-agent cleanup: {e}")
 
     def stop_monitoring(self):
         """Stop the background monitoring thread."""

@@ -5,6 +5,7 @@ const AgentStatusCard = ({ agent }) => {
   const getHealthColor = () => {
     if (agent.health === "healthy") return "#00ff9d";
     if (agent.health === "warning") return "#f59e0b";
+    if (agent.health === "offline") return "#64748b";
     return "#ff003c";
   };
 
@@ -59,14 +60,14 @@ const AgentStatusCard = ({ agent }) => {
           </div>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 mb-4">
+        <div className="grid grid-cols-2 gap-y-4 gap-x-2 mb-4">
           <div>
-            <div className="text-xs text-slate-400 uppercase tracking-wider mb-1">Active Tasks</div>
-            <div className="text-2xl font-bold text-white">{agent.activeTasks || 0}</div>
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider mb-1">Active Tasks</div>
+            <div className="text-xl font-bold text-white">{agent.activeTasks || 0}</div>
           </div>
           <div>
-            <div className="text-xs text-slate-400 uppercase tracking-wider mb-1">Avg Response</div>
-            <div className="text-2xl font-bold text-white">
+            <div className="text-[10px] text-slate-400 uppercase tracking-wider mb-1">Avg Response</div>
+            <div className="text-xl font-bold text-white">
               {agent.avgResponseTime && agent.avgResponseTime > 0 ? `${agent.avgResponseTime.toFixed(0)}ms` : "—"}
             </div>
           </div>

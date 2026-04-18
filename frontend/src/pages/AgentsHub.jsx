@@ -2,7 +2,7 @@ import React, { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { Code2, BookOpen, BarChart3, Terminal } from "lucide-react";
 
-const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+const API_BASE = import.meta.env.VITE_API_URL || "";
 
 export default function AgentsHub() {
   const agents = [
@@ -46,6 +46,7 @@ export default function AgentsHub() {
     systemStatus: "—",
     healthyWorkers: 0,
     totalWorkers: 0,
+    agentsList: [],
     loading: true,
     error: false,
   });
@@ -84,6 +85,7 @@ export default function AgentsHub() {
           statusColor,
           healthyWorkers: healthy,
           totalWorkers: total,
+          agentsList: agents,
           loading: false,
           error: false,
         });
@@ -113,6 +115,9 @@ export default function AgentsHub() {
         <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
           {agents.filter((a) => a.id !== "misc").map((agent) => {
             const IconComponent = agent.icon;
+            const liveAgent = systemStats.agentsList?.find(a => a.id === agent.id);
+            const isOnline = liveAgent && liveAgent.health !== 'offline' && liveAgent.health !== 'dead';
+            
             return (
               <Link
                 key={agent.id}
@@ -135,8 +140,10 @@ export default function AgentsHub() {
                     {agent.description}
                   </p>
                   <div className="flex items-center gap-2 text-xs font-mono">
-                    <span className="inline-block w-2 h-2 rounded-full bg-green-400 animate-pulse" />
-                    <span className="text-green-400">ONLINE</span>
+                    <span className={`inline-block w-2 h-2 rounded-full ${isOnline ? 'bg-green-400 animate-pulse' : 'bg-slate-500'}`} />
+                    <span className={isOnline ? 'text-green-400' : 'text-slate-500'}>
+                      {isOnline ? 'ONLINE' : 'OFFLINE'}
+                    </span>
                   </div>
                 </div>
                 <div

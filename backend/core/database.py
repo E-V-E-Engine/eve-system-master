@@ -16,7 +16,10 @@ from core.config import DB_CONFIG
 # CONNECTION POOL
 # =============================================================================
 
+import threading
+
 _pool: ThreadedConnectionPool = None
+_pool_lock = threading.Lock()
 
 
 def _prepare_db_config() -> dict:
@@ -35,22 +38,21 @@ def _prepare_db_config() -> dict:
 
 
 def _get_pool() -> ThreadedConnectionPool:
-    """Return the global connection pool, creating it on first call.
-    
-    Pool sizing: maxconn=3 per process.
-    With FastAPI(8000) + master(8001) + 3 workers = 5 processes max:
-      5 × 3 = 15 connections — safely under Aiven free-tier's 25-connection limit.
-    """
     global _pool
-    if _pool is None or _pool.closed:
-        db_config = _prepare_db_config()
-        _pool = ThreadedConnectionPool(
-            minconn=1,
-            maxconn=3,           # 3 per process × 5 processes ≤ 15 total (under Aiven's 25 limit)
-            cursor_factory=RealDictCursor,
-            connect_timeout=15,  # fail fast instead of waiting for OS TCP timeout
-            **db_config
-        )
+    with _pool_lock:
+        if _pool is None or _pool.closed:
+            db_config = _prepare_db_config()
+            _pool = ThreadedConnectionPool(
+                minconn=1,
+                maxconn=15,            # Increased to 15 to handle higher async concurrency
+                cursor_factory=RealDictCursor,
+                connect_timeout=20,    # Increased back to 20s to allow graceful connections to Aiven
+                keepalives=1,
+                keepalives_idle=60,
+                keepalives_interval=10,
+                keepalives_count=5,
+                **db_config
+            )
     return _pool
 
 
@@ -66,11 +68,11 @@ class _PooledConnection:
         self._conn = conn
         self._pool = pool
 
-    # ── transparent attribute delegation ──────────────────────────────────
+    # â”€â”€ transparent attribute delegation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def __getattr__(self, name):
         return getattr(self._conn, name)
 
-    # ── context-manager support ───────────────────────────────────────────
+    # â”€â”€ context-manager support â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def __enter__(self):
         return self
 
@@ -82,7 +84,7 @@ class _PooledConnection:
                 pass
         self.close()
 
-    # ── pool-aware close ──────────────────────────────────────────────────
+    # â”€â”€ pool-aware close â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
     def close(self):
         """Return this connection to the pool instead of closing it."""
         try:
@@ -103,8 +105,8 @@ def get_connection() -> _PooledConnection:
     If the pool is exhausted or stale, it is automatically recreated.
     """
     global _pool
-    max_retries = 5
-    base_delay = 1.0
+    max_retries = 8
+    base_delay  = 1.0
 
     for attempt in range(max_retries):
         try:
@@ -112,9 +114,10 @@ def get_connection() -> _PooledConnection:
             conn = pool.getconn()
             # Verify connection is alive (catches stale TCP connections)
             try:
-                conn.cursor().execute("SELECT 1")
+                with conn.cursor() as _hc:  # context manager ensures cursor is always closed
+                    _hc.execute("SELECT 1")
             except Exception:
-                # Connection is dead — discard it and try to recreate pool
+                # Connection is dead â€” discard it and try to recreate pool
                 try:
                     pool.putconn(conn, close=True)
                 except Exception:
@@ -131,24 +134,27 @@ def get_connection() -> _PooledConnection:
                 "could not translate host",
                 "timeout expired",
                 "closed",
+                "exhausted",
             )
             if any(kw in err_str for kw in pool_errors):
-                print(f"   ⚠️  Pool issue detected — will recreate pool on next attempt")
-                try:
-                    if _pool and not _pool.closed:
-                        _pool.closeall()
-                except Exception:
-                    pass
-                _pool = None
+                with _pool_lock:
+                    if _pool is not None:
+                        print(f"   âš ï¸  Pool issue detected â€” recreating shared pool...")
+                        try:
+                            if not _pool.closed:
+                                _pool.closeall()
+                        except Exception:
+                            pass
+                        _pool = None
 
             if attempt < max_retries - 1:
                 delay = base_delay * (2 ** attempt)
-                print(f"   ⚠️  Database connection failed (attempt {attempt+1}/{max_retries}): {e}")
-                print(f"   ⏳ Retrying in {delay}s...")
+                print(f"   âš ï¸  Database connection failed (attempt {attempt+1}/{max_retries}): {e}")
+                print(f"   â³ Retrying in {delay}s...")
                 time.sleep(delay)
             else:
                 db_config = _prepare_db_config()
-                print(f"❌ Database connection failed after {max_retries} attempts: {e}")
+                print(f"âŒ Database connection failed after {max_retries} attempts: {e}")
                 print(f"   Config: {db_config.get('host')}:{db_config.get('port')}/{db_config.get('database')}")
                 print(f"   SSL Mode: {db_config.get('sslmode', 'default')}")
                 raise
@@ -167,11 +173,11 @@ def init_database():
 
     try:
         print("\n" + "="*70)
-        print("🔄 INITIALIZING DATABASE SCHEMA")
+        print("ðŸ”„ INITIALIZING DATABASE SCHEMA")
         print("="*70)
-        print("\n📊 Ensuring all tables exist...")
+        print("\nðŸ“Š Ensuring all tables exist...")
 
-        # 1. Users (Authentication only — no profile columns here)
+        # 1. Users (Authentication only â€” no profile columns here)
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS users (
             user_id       SERIAL PRIMARY KEY,
@@ -183,10 +189,10 @@ def init_database():
             created_at    TIMESTAMP    DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ users")
+        print("   âœ“ users")
 
-        # 2. Profiles (Extended user info — separate table, post-login only)
-        #    user_id is both PK and FK → one profile per user.
+        # 2. Profiles (Extended user info â€” separate table, post-login only)
+        #    user_id is both PK and FK â†’ one profile per user.
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS profiles (
             user_id    INTEGER PRIMARY KEY REFERENCES users(user_id) ON DELETE CASCADE,
@@ -196,7 +202,7 @@ def init_database():
             updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ profiles")
+        print("   âœ“ profiles")
 
         # 3. Auth_Logs (Security)
         cursor.execute("""
@@ -208,7 +214,7 @@ def init_database():
             ip_address  VARCHAR(45)
         )
         """)
-        print("   ✓ auth_logs")
+        print("   âœ“ auth_logs")
 
         # 4. AI_Agents (Registry)
         cursor.execute("""
@@ -230,7 +236,7 @@ def init_database():
             created_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ ai_agents")
+        print("   âœ“ ai_agents")
 
         # 5. User_Tasks (Requests)
         cursor.execute("""
@@ -246,7 +252,17 @@ def init_database():
             updated_at  TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ user_tasks")
+        # Migration: remove the silent DEFAULT 1 on user_id so tasks are never
+        # mis-assigned to user 1 when no user_id is provided.
+        cursor.execute("""
+        SELECT column_default FROM information_schema.columns
+        WHERE table_name = 'user_tasks' AND column_name = 'user_id'
+        """)
+        _uid_row = cursor.fetchone()
+        if _uid_row and _uid_row.get('column_default') and '1' in str(_uid_row['column_default']):
+            cursor.execute("ALTER TABLE user_tasks ALTER COLUMN user_id DROP DEFAULT")
+            print("   â†³ migrated user_tasks.user_id â€” removed DEFAULT 1")
+        print("   âœ“ user_tasks")
 
         # 6. Task_Assignments (Controller)
         cursor.execute("""
@@ -257,7 +273,7 @@ def init_database():
             assignment_order INTEGER DEFAULT 1
         )
         """)
-        print("   ✓ task_assignments")
+        print("   âœ“ task_assignments")
 
         # 7. Execution_Results (Output)
         cursor.execute("""
@@ -272,13 +288,19 @@ def init_database():
             completed_at   TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ execution_results")
+        print("   âœ“ execution_results")
 
         # 8. Context_Data (stores per-thread summaries & conversation context)
+        # NOTE: task_id is intentionally NULL-able here.
+        # ConversationMemory stores thread-level summaries that span many messages
+        # and are not tied to any single task. Making this NOT NULL would break
+        # those summary writes. The nullable task_id is by design, not a mistake.
         cursor.execute("""
         CREATE TABLE IF NOT EXISTS context_data (
             context_id       SERIAL PRIMARY KEY,
             task_id          INTEGER REFERENCES user_tasks(task_id) ON DELETE CASCADE,
+                                          -- ^ intentionally nullable: conversation summaries exist
+                                          --   without a task_id (see ConversationMemory)
             context_data     TEXT NOT NULL,
             context_type     VARCHAR(50),
             conversation_id  VARCHAR(100),
@@ -304,10 +326,10 @@ def init_database():
             """, (col,))
             if not cursor.fetchone():
                 cursor.execute(f"ALTER TABLE context_data ADD COLUMN {col} {definition}")
-                print(f"   ↳ migrated context_data.{col}")
+                print(f"   â†³ migrated context_data.{col}")
 
         # task_id is already nullable from the CREATE TABLE above
-        print("   ✓ context_data")
+        print("   âœ“ context_data")
 
         # 9. Performance_Metrics
         cursor.execute("""
@@ -321,9 +343,9 @@ def init_database():
             recorded_at         TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
         """)
-        print("   ✓ performance_metrics")
+        print("   âœ“ performance_metrics")
 
-        # 10. System_Logs — standalone, NOT linked to auth_logs.
+        # 10. System_Logs â€” standalone, NOT linked to auth_logs.
         # Auto-repair: drop and recreate if old broken FK schema detected.
         cursor.execute("""
         SELECT column_default
@@ -332,7 +354,7 @@ def init_database():
         """)
         row = cursor.fetchone()
         if row is not None and (row['column_default'] is None or 'nextval' not in str(row['column_default'])):
-            print("   ⚠️  system_logs has broken FK schema — dropping and recreating...")
+            print("   âš ï¸  system_logs has broken FK schema â€” dropping and recreating...")
             cursor.execute("DROP TABLE IF EXISTS system_logs CASCADE")
 
         cursor.execute("""
@@ -357,9 +379,9 @@ def init_database():
             """, (col,))
             if not cursor.fetchone():
                 cursor.execute(f"ALTER TABLE system_logs ADD COLUMN {col} {definition}")
-                print(f"   ↳ migrated system_logs.{col}")
+                print(f"   â†³ migrated system_logs.{col}")
 
-        print("   ✓ system_logs")
+        print("   âœ“ system_logs")
 
         # 11. Conversations
         cursor.execute("""
@@ -371,7 +393,7 @@ def init_database():
             is_active       BOOLEAN DEFAULT TRUE
         )
         """)
-        print("   ✓ conversations")
+        print("   âœ“ conversations")
 
         # 12. Messages
         cursor.execute("""
@@ -392,40 +414,34 @@ def init_database():
         """)
         if not cursor.fetchone():
             cursor.execute("ALTER TABLE messages ADD COLUMN file_data TEXT")
-            print("   ↳ migrated messages.file_data")
+            print("   â†³ migrated messages.file_data")
             
-        print("   ✓ messages")
+        print("   âœ“ messages")
 
-        # 13. Master_States (multi-master failover)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS master_states (
-            master_id      VARCHAR(50) PRIMARY KEY,
-            host           VARCHAR(100) DEFAULT 'localhost',
-            port           INTEGER NOT NULL DEFAULT 8001,
-            status         VARCHAR(10) DEFAULT 'standby',
-            is_active      BOOLEAN DEFAULT FALSE,
-            last_heartbeat TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        )
-        """)
-        print("   ✓ master_states")
+        # 13. Master_States (multi-master failover) -> Removed
+        # We no longer need this in single-master Docker mode
+        cursor.execute("DROP TABLE IF EXISTS master_states CASCADE")
+        # print("   âœ“ master_states")
 
-        # Register Master Controller as the default agent
+
+
+        # Register Master Controller as the default agent, with capability 'system' so it doesn't intercept task workloads
         cursor.execute("""
         INSERT INTO ai_agents
         (agent_name, capability, status, host, port, last_heartbeat)
-        VALUES ('Master-Controller', 'general', 'active', 'localhost', 8000, CURRENT_TIMESTAMP)
-        ON CONFLICT (agent_name) DO NOTHING
+        VALUES ('Master-Controller', 'system', 'active', 'localhost', 8000, CURRENT_TIMESTAMP)
+        ON CONFLICT (agent_name) DO UPDATE SET capability = 'system'
         """)
-        print("   ✓ Master Controller registered")
+        print("   âœ“ Master Controller registered")
 
         conn.commit()
 
-        print("\n✅ Database schema ready!")
+        print("\nâœ… Database schema ready!")
         print("="*70 + "\n")
 
     except Exception as e:
         conn.rollback()
-        print(f"\n❌ Database initialization failed: {e}")
+        print(f"\nâŒ Database initialization failed: {e}")
         raise
     finally:
         cursor.close()
@@ -522,6 +538,9 @@ def register_agent(
         VALUES (%s, %s, 'idle', %s, %s, %s, %s, %s, CURRENT_TIMESTAMP)
         ON CONFLICT (agent_name)
         DO UPDATE SET
+            capability = EXCLUDED.capability,
+            host = EXCLUDED.host,
+            port = EXCLUDED.port,
             last_heartbeat = CURRENT_TIMESTAMP,
             status = 'idle',
             cpu_usage = EXCLUDED.cpu_usage,
@@ -542,27 +561,48 @@ def register_agent(
         conn.close()
 
 
-def update_agent_heartbeat(agent_name: str, status: str = 'idle', hardware_stats: Dict = None):
-    """Update agent heartbeat and hardware stats"""
+def update_agent_heartbeat(agent_name: str, status: str = 'idle', hardware_stats: Dict = None, host: str = None, port: int = None):
+    """Update agent heartbeat and hardware stats (and dynamic IP if host provided)"""
     conn = get_connection()
     cursor = conn.cursor()
     try:
         hw = hardware_stats or {}
-        cursor.execute("""
-        UPDATE ai_agents
-        SET last_heartbeat = CURRENT_TIMESTAMP,
-            status = %s,
-            cpu_usage = %s,
-            memory_usage = %s,
-            temperature = %s
-        WHERE agent_name = %s
-        """, (
-            status,
-            hw.get('cpu', 0.0),
-            hw.get('memory', 0.0),
-            hw.get('temperature', 0.0),
-            agent_name
-        ))
+        if host and port:
+            cursor.execute("""
+            UPDATE ai_agents
+            SET last_heartbeat = CURRENT_TIMESTAMP,
+                status = %s,
+                cpu_usage = %s,
+                memory_usage = %s,
+                temperature = %s,
+                host = %s,
+                port = %s
+            WHERE agent_name = %s
+            """, (
+                status,
+                hw.get('cpu', 0.0),
+                hw.get('memory', 0.0),
+                hw.get('temperature', 0.0),
+                host,
+                port,
+                agent_name
+            ))
+        else:
+            cursor.execute("""
+            UPDATE ai_agents
+            SET last_heartbeat = CURRENT_TIMESTAMP,
+                status = %s,
+                cpu_usage = %s,
+                memory_usage = %s,
+                temperature = %s
+            WHERE agent_name = %s
+            """, (
+                status,
+                hw.get('cpu', 0.0),
+                hw.get('memory', 0.0),
+                hw.get('temperature', 0.0),
+                agent_name
+            ))
         conn.commit()
     finally:
         cursor.close()
@@ -570,30 +610,63 @@ def update_agent_heartbeat(agent_name: str, status: str = 'idle', hardware_stats
 
 
 def get_available_agents(task_type: str = None) -> List[Dict]:
-    """Get available agents, optionally filtered by task type"""
+    """Get available agents, optionally filtered by task type.
+    Master-Controller is always excluded — it has no /execute endpoint
+    and should never be selected as a routing target.
+    """
     conn = get_connection()
     cursor = conn.cursor()
     try:
         if task_type and task_type not in ['general', 'image_generation']:
+            # Specific capability requested — only return agents whose capability
+            # matches. Do NOT fall back to 'general' capability agents here;
+            # the caller's fallback_map handles cross-type fallback explicitly.
             cursor.execute("""
             SELECT * FROM ai_agents
-            WHERE last_heartbeat > NOW() - INTERVAL '30 seconds'
-              AND (capability LIKE %s OR capability = 'general')
+            WHERE last_heartbeat > NOW() - INTERVAL '120 seconds'
+              AND capability ILIKE %s
               AND status != 'failed'
+              AND LOWER(agent_name) != 'master-controller'
             ORDER BY
                 CASE status WHEN 'idle' THEN 1 WHEN 'busy' THEN 2 ELSE 3 END,
                 cpu_usage ASC, memory_usage ASC
             """, (f'%{task_type}%',))
         else:
+            # General / image_generation / no filter — all active real workers.
+            # Still exclude Master-Controller since it cannot execute tasks.
             cursor.execute("""
             SELECT * FROM ai_agents
-            WHERE last_heartbeat > NOW() - INTERVAL '30 seconds'
+            WHERE last_heartbeat > NOW() - INTERVAL '120 seconds'
               AND status != 'failed'
+              AND LOWER(agent_name) != 'master-controller'
             ORDER BY
                 CASE status WHEN 'idle' THEN 1 WHEN 'busy' THEN 2 ELSE 3 END,
                 cpu_usage ASC, memory_usage ASC
             """)
         return cursor.fetchall()
+    finally:
+        cursor.close()
+        conn.close()
+
+
+def cleanup_dead_agents():
+    """
+    Set dead agents to 'offline' and zero out their stats in the database.
+    This prevents the DB from permanently showing a disconnected agent as 'busy'.
+    """
+    conn = get_connection()
+    cursor = conn.cursor()
+    try:
+        cursor.execute("""
+        UPDATE ai_agents
+        SET status = 'offline',
+            cpu_usage = 0.0,
+            memory_usage = 0.0,
+            temperature = 0.0
+        WHERE last_heartbeat < NOW() - INTERVAL '90 seconds'
+          AND status != 'offline'
+        """)
+        conn.commit()
     finally:
         cursor.close()
         conn.close()
@@ -864,7 +937,7 @@ def get_last_n_messages(conversation_id: str, n: int = 10) -> List[Dict]:
         messages = cursor.fetchall()
         return list(reversed(messages))
     except Exception as e:
-        print(f"⚠️ get_last_n_messages error: {e}")
+        print(f"âš ï¸ get_last_n_messages error: {e}")
         return []
     finally:
         cursor.close()
@@ -891,7 +964,7 @@ def create_or_get_conversation(conversation_id: str, user_id: int = 1) -> str:
         return result['conversation_id']
     except Exception as e:
         conn.rollback()
-        print(f"⚠️ create_or_get_conversation error: {e}")
+        print(f"âš ï¸ create_or_get_conversation error: {e}")
         return conversation_id
     finally:
         cursor.close()
@@ -910,7 +983,7 @@ def store_message(conversation_id: str, role: str, content: str, file_data: str 
     conn = get_connection()
     cursor = conn.cursor()
     try:
-        # NOTE: Do NOT call create_or_get_conversation() here — callers always
+        # NOTE: Do NOT call create_or_get_conversation() here â€” callers always
         # do so first with the correct user_id.  Calling it here without user_id
         # would silently override the FK to user_id=1.
         cursor.execute("""
@@ -922,7 +995,7 @@ def store_message(conversation_id: str, role: str, content: str, file_data: str 
         return result['message_id']
     except Exception as e:
         conn.rollback()
-        print(f"⚠️ store_message error: {e}")
+        print(f"âš ï¸ store_message error: {e}")
         return None
     finally:
         cursor.close()
@@ -944,7 +1017,7 @@ def log_system_event(log_type: str, message: str, **kwargs):
         conn.commit()
     except Exception as e:
         conn.rollback()
-        print(f"⚠️ log_system_event error: {e}")
+        print(f"âš ï¸ log_system_event error: {e}")
     finally:
         cursor.close()
         conn.close()
@@ -1007,11 +1080,11 @@ def register_master(master_id: str, host: str = "localhost", port: int = 8001):
             last_heartbeat = CURRENT_TIMESTAMP
         """, (master_id, host, port))
         conn.commit()
-        print(f"✅ Master {master_id} registered ({host}:{port})")
+        print(f"âœ… Master {master_id} registered ({host}:{port})")
         return True
     except Exception as e:
         conn.rollback()
-        print(f"❌ register_master error: {e}")
+        print(f"âŒ register_master error: {e}")
         return False
     finally:
         cursor.close()
@@ -1031,7 +1104,7 @@ def update_master_heartbeat(master_id: str, status: str = "active"):
         conn.commit()
     except Exception as e:
         conn.rollback()
-        print(f"⚠️ update_master_heartbeat error: {e}")
+        print(f"âš ï¸ update_master_heartbeat error: {e}")
     finally:
         cursor.close()
         conn.close()
@@ -1053,7 +1126,7 @@ def set_active_master(master_id: str):
         conn.commit()
     except Exception as e:
         conn.rollback()
-        print(f"⚠️ set_active_master error: {e}")
+        print(f"âš ï¸ set_active_master error: {e}")
     finally:
         cursor.close()
         conn.close()
@@ -1078,7 +1151,7 @@ def get_active_master() -> Optional[Dict]:
             return result
         return None
     except Exception as e:
-        print(f"⚠️ get_active_master error: {e}")
+        print(f"âš ï¸ get_active_master error: {e}")
         return None
     finally:
         cursor.close()
@@ -1086,29 +1159,17 @@ def get_active_master() -> Optional[Dict]:
 
 
 def get_all_masters() -> List[Dict]:
-    """Get all registered masters with heartbeat info."""
-    conn = get_connection()
-    cursor = conn.cursor()
-    try:
-        cursor.execute("""
-        SELECT master_id, host, port, status, is_active,
-               last_heartbeat::text AS last_heartbeat
-        FROM master_states
-        ORDER BY master_id ASC
-        """)
-        rows = cursor.fetchall()
-        result = []
-        for row in rows:
-            d = dict(row)
-            d['active'] = d.pop('is_active', False)
-            result.append(d)
-        return result
-    except Exception as e:
-        print(f"⚠️ get_all_masters error: {e}")
-        return []
-    finally:
-        cursor.close()
-        conn.close()
+    """Get all registered masters (now statically fixed to the single Docker master node)."""
+    import datetime
+    return [{
+        "master_id": "master",
+        "host": "localhost",
+        "port": 8001,
+        "status": "online",
+        "active": True,
+        "last_heartbeat": str(datetime.datetime.now())
+    }]
+
 
 # =============================================================================
 # AUTO-INITIALIZATION ON MODULE IMPORT

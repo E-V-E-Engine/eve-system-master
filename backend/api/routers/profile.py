@@ -111,21 +111,23 @@ async def upload_avatar(
     if len(contents) > MAX_SIZE_BYTES:
         raise HTTPException(status_code=400, detail="Image must be under 2 MB.")
 
-    # ── Save with a unique filename
-    ext      = Path(file.filename).suffix.lower() or ".jpg"
-    filename = f"{user_id}_{uuid.uuid4().hex}{ext}"
-    dest     = AVATAR_DIR / filename
-
-    with open(dest, "wb") as f:
-        f.write(contents)
-
-    # Generate URL dynamically from request to work in production (not hardcoded localhost)
-    if request:
-        base_url = f"{request.url.scheme}://{request.url.netloc}"
-    else:
-        base_url = "http://localhost:8000"
-    pfp_url = f"{base_url}/static/avatars/{filename}"
+    import base64
+    b64_str = base64.b64encode(contents).decode("utf-8")
+    pfp_url = f"data:{file.content_type};base64,{b64_str}"
 
     from fastapi.concurrency import run_in_threadpool
     row = await run_in_threadpool(update_profile_avatar, user_id, pfp_url)
+    return _row_to_out(row, user_id, email)
+
+
+@router.delete("/avatar", response_model=ProfileOut)
+async def delete_avatar(current_user: dict = Depends(get_current_user)):
+    """
+    Remove the current profile picture (sets pfp_url to None).
+    """
+    user_id = current_user["user_id"]
+    email   = current_user["email"]
+
+    from fastapi.concurrency import run_in_threadpool
+    row = await run_in_threadpool(update_profile_avatar, user_id, None)
     return _row_to_out(row, user_id, email)

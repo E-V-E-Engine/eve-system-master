@@ -13,12 +13,15 @@ TASK_TYPE_DETECTION_PROMPT = """Analyze this task and classify its type.
 Task: "{task_description}"
 
 Available Categories:
-- coding: Programming, debugging, writing code, algorithms, technical implementation, API development
-- documentation: Writing reports, guides, technical documentation, user manuals, API docs, specifications, **SUMMARIZING DOCUMENTS**, reading document files, analyzing written content, extracting information from documents
+- coding: answering programming questions, logic, algorithms
+- operator: ANY request that requires editing actual local files, running tests, executing terminal commands, or autonomous system manipulation
+- documentation: writing/explaining, SUMMARIZING DOCUMENTS, reading document files, analyzing written content, extracting information from documents
 - image_generation: Creating images, logos, illustrations, diagrams, visual content, graphics, designs
+- analysis: research
 - general: Everything else that doesn't fit the above categories
 
 IMPORTANT: If the user asks to "summarize", "read", "analyze", or "extract from" a DOCUMENT FILE (.docx, .pdf, .txt), classify as 'documentation'.
+CRITICAL: If the user asks to "edit", "fix the file", "run", or "deploy", you MUST route to WORKER / 'operator'.
 
 Respond in EXACTLY this format (no extra text):
 TASK_TYPE: <one category from above>
@@ -28,12 +31,12 @@ REASONING: <one clear sentence explaining your choice>
 Example 1:
 TASK_TYPE: coding
 CONFIDENCE: 0.98
-REASONING: Task requires implementing a sorting algorithm which is clearly a programming task.
+REASONING: Task requires answering a conceptual question about algorithms.
 
 Example 2:
-TASK_TYPE: image_generation
-CONFIDENCE: 0.95
-REASONING: User requests generating a visual image of a sunset which requires image generation AI.
+TASK_TYPE: operator
+CONFIDENCE: 0.99
+REASONING: User explicitly asks to edit app.py and run pytest to check the outcome.
 
 Example 3:
 TASK_TYPE: documentation

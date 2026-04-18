@@ -16,8 +16,8 @@ import time
 import requests
 import base64
 import asyncio
-import google.generativeai as genai
-from openai import OpenAI
+# google.generativeai and OpenAI were removed — neither is used in this file.
+# Vision tasks go through self.ollama_client; text tasks go through self.client (Groq).
 from worker_base import BaseWorker
 from document_parser import process_uploaded_files
 from file_generator import generate_file
@@ -66,19 +66,6 @@ class DocumentationWorker(BaseWorker):
         if not self.api_provider:
             raise ValueError("No GROQ_API_KEY found! Documentation worker needs Groq API key.")
 
-        self.cerebras_client = None
-        self.cerebras_model = "llama3.1-8b"
-        cerebras_key = os.getenv("CEREBRAS_API_KEY")
-        if cerebras_key:
-            try:
-                self.cerebras_client = OpenAI(
-                    api_key=cerebras_key,
-                    base_url="https://api.cerebras.ai/v1",
-                )
-                print(f"✅ Cerebras fallback ready (model: {self.cerebras_model})")
-            except Exception as e:
-                print(f"⚠️  Cerebras init failed: {e}")
-
         # Image generation config (Flux model - higher quality)
         self.image_model = "flux"
         self.pollinations_api_key = os.getenv("POLLINATIONS_API_KEY")
@@ -112,7 +99,7 @@ class DocumentationWorker(BaseWorker):
         # Process uploaded files with proper document parsing
         file_content = ""
         if files:
-            print(f"\n📎 Received {len(files)} file(s) - parsing documents...")
+            self.dashboard_log(f"\n📎 Received {len(files)} file(s) - parsing documents...")
             file_content = process_uploaded_files(files)
 
         # Check if it's an image task
@@ -127,10 +114,10 @@ class DocumentationWorker(BaseWorker):
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
-        print(f"\n{'='*60}")
-        print(f"🎨 IMAGE GENERATION REQUESTED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt}")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"🎨 IMAGE GENERATION REQUESTED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
         
         start_time = time.time()
         
@@ -148,7 +135,7 @@ class DocumentationWorker(BaseWorker):
             import base64
             from urllib.parse import quote
             
-            print(f"🌐 Using Pollinations API with {self.image_model} model...")
+            self.dashboard_log(f"🌐 Using Pollinations API with {self.image_model} model...")
             
             # Pollinations authenticated API endpoint
             encoded_prompt = quote(clean_prompt)
@@ -161,7 +148,7 @@ class DocumentationWorker(BaseWorker):
             if response.status_code == 200:
                 img_base64 = base64.b64encode(response.content).decode('utf-8')
                 execution_time = time.time() - start_time
-                print(f"✅ Image generated in {execution_time:.2f}s")
+                self.dashboard_log(f"✅ Image generated in {execution_time:.2f}s")
                 
                 return {
                     "result": f"🎨 **Image Generated Successfully!**\n\n*Prompt: {clean_prompt}*\n\n![Generated Image](data:image/png;base64,{img_base64})",
@@ -175,7 +162,7 @@ class DocumentationWorker(BaseWorker):
         except Exception as e:
             execution_time = time.time() - start_time
             error_msg = str(e)
-            print(f"❌ Image generation failed: {error_msg}")
+            self.dashboard_log(f"❌ Image generation failed: {error_msg}")
             
             return {
                 "result": f"❌ **Image Generation Failed**\n\nError: {error_msg}\n\nPlease try again.",
@@ -237,10 +224,10 @@ FILENAME:"""
 
     async def execute_documentation_task(self, prompt: str, files: list = None):
         """Execute documentation task using Groq"""
-        print(f"\n{'='*60}")
-        print(f"📥 DOCUMENTATION TASK RECEIVED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt[:200]}...")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"📥 DOCUMENTATION TASK RECEIVED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
 
         start_time = time.time()
 
@@ -252,6 +239,7 @@ FILENAME:"""
 
             if has_uploaded_files:
                 system_role = """You are an expert document analyst and summariser.
+CRITICAL IDENTITY RULE: You are a module of the E.V.E. (Execution Versatility Engine) software project. If the user mentions "eve", "E.V.E.", or other project names (e.g. "AEGIS"), they are referring to software projects and architectures. NEVER analyze "EVE Online" the video game, spaceships, or ISK.
 
 YOUR TASK:
 The user has uploaded one or more documents. Read the provided file content carefully and fulfil their request (summarise, explain, extract, answer questions, etc.).
@@ -268,6 +256,7 @@ IMPORTANT:
 - Focus solely on the uploaded content and the user's question."""
             else:
                 system_role = """You are an elite technical writer and documentation specialist.
+CRITICAL IDENTITY RULE: You are a module of the E.V.E. (Execution Versatility Engine) software project. If the user mentions "eve", "E.V.E.", or other project names (e.g. "AEGIS"), they are referring to software projects and architectures. NEVER analyze "EVE Online" the video game, spaceships, or ISK.
 
 CRITICAL MISSION:
 You are generating the ACTUAL contents of a document/PDF.
@@ -281,9 +270,9 @@ RESPONSE STANDARDS:
 - Be comprehensive but efficient — every sentence should add value.
 
 EMBEDDING VISUALS:
-ONLY embed images if the user EXPLICITLY asked for a visual asset such as a flyer, advertisement, poster, or marketing material.
-DO NOT embed images in reports, analyses, guides, manuals, or documentation.
-When embedding IS appropriate, use this exact Markdown syntax:
+DO NOT embed images using Pollinations UNLESS the user prompt explicitly contains "generate image" or "create an image".
+For all other requests (reports, analyses, PDFs, guides, manuals, documentation, etc.), absolutely NO images should be generated or embedded.
+If explicitly requested, use this exact Markdown syntax:
 ![Description here](https://image.pollinations.ai/prompt/Detailed%20visual%20description%20here?model=flux)
 (Replace spaces with %20 in the URL prompt).
 
@@ -316,13 +305,13 @@ User request: {prompt}"""
                         messages=[message_payload]
                     )
                     result = response.message.content
-                    print(f"   ✅ Ollama Cloud ({self.ollama_model}) succeeded")
+                    self.dashboard_log(f"   ✅ Ollama Cloud ({self.ollama_model}) succeeded")
                     if images_b64:
                         # Pass image summary back to master for validator context
                         img_desc = result.strip().split('\n')[0][:200]
                 except Exception as ollama_err:
                     img_desc = None
-                    print(f"   ⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
+                    self.dashboard_log(f"   ⚠️ Ollama Cloud failed: {ollama_err} — falling back to Groq")
 
             # If image files were attached but Ollama failed, don't send to text-only Groq
             has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
@@ -336,34 +325,26 @@ User request: {prompt}"""
 
             # 2. Fallback to Groq
             if not result:
-                try:
-                    response = self.client.chat.completions.create(
-                        model=self.model,
-                        messages=[{"role": "user", "content": full_prompt}],
-                        temperature=0.3,
-                        max_tokens=8000
-                    )
-                    result = response.choices[0].message.content
-                except Exception as groq_err:
-                    err_msg = str(groq_err)
-                    print(f"   ⚠️ Groq generation failed: {err_msg}")
-                    
-                    # 3. Third-layer fallback: Cerebras
-                    if self.cerebras_client:
-                        print(f"   🔄 Attempting Cerebras fallback ({self.cerebras_model})...")
-                        try:
-                            c_response = self.cerebras_client.chat.completions.create(
-                                model=self.cerebras_model,
-                                messages=[{"role": "user", "content": full_prompt}],
-                                temperature=0.3,
-                                max_tokens=8000
-                            )
-                            result = c_response.choices[0].message.content
-                            print("   ✅ Cerebras Cloud succeeded")
-                        except Exception as c_err:
-                            print(f"   ⚠️ Cerebras fallback failed: {c_err}")
-
-                    if not result:
+                for attempt in range(2):
+                    try:
+                        response = self.client.chat.completions.create(
+                            model=self.model,
+                            messages=[{"role": "user", "content": full_prompt}],
+                            temperature=0.3,
+                            max_tokens=8000
+                        )
+                        result = response.choices[0].message.content
+                        break
+                    except Exception as groq_err:
+                        err_msg = str(groq_err)
+                        if ("rate limit" in err_msg.lower() or "429" in err_msg.lower()) and attempt == 0:
+                            self.dashboard_log(f"   ⚠️ Groq rate limit hit. Waiting 15s before retry...")
+                            import asyncio
+                            await asyncio.sleep(15)
+                            continue
+                            
+                        self.dashboard_log(f"   ⚠️ Groq generation failed: {err_msg}")
+                        result = None
                         # If it's a rate limit, provide a user-friendly error to prevent continuous retries
                         if "rate limit" in err_msg.lower() or "429" in err_msg.lower():
                             return {
@@ -377,8 +358,8 @@ User request: {prompt}"""
                             raise groq_err
             execution_time = time.time() - start_time
 
-            print(f"✅ Documentation task completed in {execution_time:.2f}s")
-            print(f"Response length: {len(result)} characters\n")
+            self.dashboard_log(f"✅ Documentation task completed in {execution_time:.2f}s")
+            self.dashboard_log(f"Response length: {len(result)} characters\n")
 
             # Extract ONLY the user's actual message from the assembled prompt.
             # WorkerExecutor builds: "{context}\n\n{message}"
@@ -413,7 +394,7 @@ User request: {prompt}"""
 
             if file_info["generate"]:
                 try:
-                    print(f"📄 Generating {file_info['type'].upper()} file...")
+                    self.dashboard_log(f"📄 Generating {file_info['type'].upper()} file...")
                     file_data, filename, mime_type = generate_file(
                         result, file_info["type"], file_info["title"]
                     )
@@ -424,7 +405,7 @@ User request: {prompt}"""
                         "mime_type": mime_type
                     }
                     
-                    print(f"✅ File generated: {filename}")
+                    self.dashboard_log(f"✅ File generated: {filename}")
                     print(f"✅ File added to response_data with {len(file_base64)} base64 chars")
                 except Exception as e:
                     print(f"⚠️ File generation failed: {e}")
@@ -439,7 +420,7 @@ User request: {prompt}"""
 
         except Exception as e:
             execution_time = time.time() - start_time
-            print(f"❌ Documentation task failed: {e}\n")
+            self.dashboard_log(f"❌ Documentation task failed: {e}\n")
             return {
                 "result": f"Error: {str(e)}",
                 "success": False,

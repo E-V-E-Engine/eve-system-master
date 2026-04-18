@@ -9,7 +9,7 @@ const Dashboard = () => {
   const intervalRef = useRef(null);
   const abortRef = useRef(null);
   const [headerMetrics, setHeaderMetrics] = useState({ throughput: 0, latency: 0, heartbeat: new Date() });
-  const API_BASE = import.meta.env.VITE_API_URL || "http://localhost:8000";
+  const API_BASE = import.meta.env.VITE_API_URL || "";
 
   // Single fetch source for all dashboard data — 1s interval
   useEffect(() => {

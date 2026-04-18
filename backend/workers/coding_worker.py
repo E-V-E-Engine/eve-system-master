@@ -108,7 +108,7 @@ class CodingWorker(BaseWorker):
         # Process uploaded files with proper parsing
         file_content = ""
         if files:
-            print(f"\n📎 Received {len(files)} file(s) - parsing...")
+            self.dashboard_log(f"\n📎 Received {len(files)} file(s) - parsing...")
             file_content = process_uploaded_files(files)  # Use the new parser!
         
         if self.is_image_task(prompt):
@@ -123,10 +123,10 @@ class CodingWorker(BaseWorker):
     
     async def generate_image(self, prompt: str):
         """Generate image using Pollinations API (instant, free)"""
-        print(f"\n{'='*60}")
-        print(f"🎨 IMAGE GENERATION REQUESTED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt}")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"🎨 IMAGE GENERATION REQUESTED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
         
         start_time = time.time()
         
@@ -144,7 +144,7 @@ class CodingWorker(BaseWorker):
             import base64
             from urllib.parse import quote
             
-            print(f"🌐 Using Pollinations API with flux model...")
+            self.dashboard_log(f"🌐 Using Pollinations API with flux model...")
             
             # Pollinations authenticated API endpoint
             encoded_prompt = quote(clean_prompt)
@@ -157,7 +157,7 @@ class CodingWorker(BaseWorker):
             if response.status_code == 200:
                 img_base64 = base64.b64encode(response.content).decode('utf-8')
                 execution_time = time.time() - start_time
-                print(f"✅ Image generated in {execution_time:.2f}s")
+                self.dashboard_log(f"✅ Image generated in {execution_time:.2f}s")
                 
                 return {
                     "result": f"🎨 **Image Generated Successfully!**\n\n*Prompt: {clean_prompt}*\n\n![Generated Image](data:image/png;base64,{img_base64})",
@@ -171,7 +171,7 @@ class CodingWorker(BaseWorker):
         except Exception as e:
             execution_time = time.time() - start_time
             error_msg = str(e)
-            print(f"❌ Image generation failed: {error_msg}")
+            self.dashboard_log(f"❌ Image generation failed: {error_msg}")
             
             return {
                 "result": f"❌ **Image Generation Failed**\n\nError: {error_msg}\n\nPlease try again.",
@@ -182,14 +182,15 @@ class CodingWorker(BaseWorker):
     
     async def execute_coding_task(self, prompt: str, files: list = None):
         """Execute coding task using Groq"""
-        print(f"\n{'='*60}")
-        print(f"🔥 CODING TASK RECEIVED")
-        print(f"{'='*60}")
-        print(f"Prompt: {prompt[:200]}...")
+        self.dashboard_log(f"\n{'='*60}")
+        self.dashboard_log(f"🔥 CODING TASK RECEIVED")
+        self.dashboard_log(f"{'='*60}")
+        self.dashboard_log(f"Prompt: {prompt[:200]}...")
         
         start_time = time.time()
         
         system_instruction = """You are an elite senior software engineer and coding assistant. Your responses should be indistinguishable from a world-class developer's work.
+CRITICAL IDENTITY RULE: You are a module of the E.V.E. (Execution Versatility Engine) software project. If the user mentions "eve", "E.V.E.", or other project names (e.g. "AEGIS"), they are referring to software projects and architectures. NEVER analyze "EVE Online" the video game, spaceships, or ISK.
 
 RESPONSE STANDARDS:
 - Answer DIRECTLY and COMPLETELY — no preamble, no "certainly!", no meta-commentary
@@ -205,6 +206,11 @@ CODE QUALITY RULES:
 - Use meaningful variable names, not single letters
 - Handle errors where appropriate
 - Do NOT generate PDF/document generation code — the backend handles that automatically
+
+EMBEDDING VISUALS:
+- DO NOT embed images using Pollinations UNLESS the user prompt explicitly contains "generate image" or "create an image".
+- For all other requests, absolutely NO images should be generated or embedded.
+- If explicitly requested, use this syntax: ![Description here](https://image.pollinations.ai/prompt/Detailed%20visual%20description%20here?model=flux)
 
 FORMAT:
 - Short explanation → Code → Brief why-it-works note (when relevant)
@@ -232,7 +238,7 @@ FORMAT:
                 )
                 result = response.message.content
                 execution_time = time.time() - start_time
-                print(f"✅ Coding task completed with Ollama Cloud in {execution_time:.2f}s")
+                self.dashboard_log(f"✅ Coding task completed with Ollama Cloud in {execution_time:.2f}s")
                 ret = {
                     "result": result,
                     "success": True,
@@ -245,7 +251,7 @@ FORMAT:
                     ret["image_description"] = first_line
                 return ret
             except Exception as ollama_error:
-                print(f"❌ Ollama Cloud failed: {ollama_error}\nTrying Groq fallback...")
+                self.dashboard_log(f"❌ Ollama Cloud failed: {ollama_error}\nTrying Groq fallback...")
 
         # If image files were attached but Ollama failed, don't send to text-only models
         has_images = bool(files and any(f.get('mime_type', '').startswith('image/') for f in files))
@@ -285,7 +291,7 @@ When writing code:
             )
             result = response.choices[0].message.content
             execution_time = time.time() - start_time
-            print(f"✅ Coding task completed with Groq in {execution_time:.2f}s")
+            self.dashboard_log(f"✅ Coding task completed with Groq in {execution_time:.2f}s")
             return {
                 "result": result,
                 "success": True,
@@ -293,7 +299,7 @@ When writing code:
                 "task_type": "coding"
             }
         except Exception as e:
-            print(f"❌ Groq failed: {e}\nTrying NVIDIA fallback...")
+            self.dashboard_log(f"❌ Groq failed: {e}\nTrying NVIDIA fallback...")
             # 3. Try NVIDIA fallback
             if hasattr(self, 'nvidia_client') and self.nvidia_api_key:
                 try:
@@ -312,7 +318,7 @@ When writing code:
                         if chunk.choices[0].delta.content:
                             result += chunk.choices[0].delta.content
                     execution_time = time.time() - start_time
-                    print(f"✅ Coding task completed with NVIDIA fallback in {execution_time:.2f}s")
+                    self.dashboard_log(f"✅ Coding task completed with NVIDIA fallback in {execution_time:.2f}s")
                     return {
                         "result": result,
                         "success": True,
@@ -321,7 +327,7 @@ When writing code:
                     }
                 except Exception as nvidia_error:
                     execution_time = time.time() - start_time
-                    print(f"❌ NVIDIA fallback also failed: {nvidia_error}")
+                    self.dashboard_log(f"❌ NVIDIA fallback also failed: {nvidia_error}")
                     return {
                         "result": f"Error: {str(nvidia_error)}",
                         "success": False,

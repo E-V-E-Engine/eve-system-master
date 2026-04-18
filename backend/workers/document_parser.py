@@ -18,6 +18,48 @@ from PyPDF2 import PdfReader
 # without blowing up the context window.
 MAX_CHARS_PER_FILE = 15000
 
+# Max parallel workers for file parsing (safely handles 20 files at once)
+MAX_PARSE_WORKERS = 10
+
+# Map file extensions → Markdown code fence language hints
+_EXT_LANG_MAP = {
+    '.py':    'python',
+    '.js':    'javascript',
+    '.ts':    'typescript',
+    '.jsx':   'jsx',
+    '.tsx':   'tsx',
+    '.java':  'java',
+    '.cpp':   'cpp',
+    '.c':     'c',
+    '.h':     'c',
+    '.cs':    'csharp',
+    '.go':    'go',
+    '.rs':    'rust',
+    '.rb':    'ruby',
+    '.sh':    'bash',
+    '.bat':   'batch',
+    '.sql':   'sql',
+    '.html':  'html',
+    '.css':   'css',
+    '.xml':   'xml',
+    '.yaml':  'yaml',
+    '.yml':   'yaml',
+    '.json':  'json',
+    '.md':    'markdown',
+    '.txt':   'text',
+    '.csv':   'csv',
+}
+
+
+def _get_code_fence(filename: str) -> str:
+    """Return the Markdown language hint for a given filename."""
+    for ext, lang in _EXT_LANG_MAP.items():
+        if filename.lower().endswith(ext):
+            return lang
+    return ''
+
+
+
 
 def parse_document(filename: str, base64_content: str) -> str:
     """
@@ -105,6 +147,7 @@ def parse_document(filename: str, base64_content: str) -> str:
 def process_uploaded_files(files: list) -> str:
     """
     Process a list of uploaded files and return formatted content.
+    Files are parsed in parallel using a thread pool for speed.
 
     Args:
         files: List of dicts with 'filename', 'content' (base64), 'mime_type'
@@ -115,31 +158,88 @@ def process_uploaded_files(files: list) -> str:
     if not files:
         return ""
 
-    result = ["\n\n📎 **Uploaded Files:**\n"]
+    from concurrent.futures import ThreadPoolExecutor, as_completed
 
-    for idx, file in enumerate(files, 1):
+    def parse_single(idx_file):
+        """Parse one file and return its formatted section."""
+        idx, file = idx_file
         filename = file.get('filename', f'file_{idx}')
         base64_content = file.get('content', '')
         size = file.get('size', 0)
 
-        result.append(f"\n### File {idx}: {filename} ({format_size(size)})\n")
+        lang = _get_code_fence(filename)
+        fence_open  = f"```{lang}" if lang else "```"
+        fence_close = "```"
+
+        section = [f"\n### File {idx}: `{filename}` ({format_size(size)})\n"]
 
         parsed_content = parse_document(filename, base64_content)
 
         if parsed_content == "[Image Data Attached for AI Vision Analysis]":
-            result.append(f"**Content:** {parsed_content}\n")
+            section.append(f"**Content:** {parsed_content}\n")
         else:
-            result.append("**Content:**\n```")
+            section.append(f"**Content:**\n{fence_open}")
             if len(parsed_content) > MAX_CHARS_PER_FILE:
                 dropped = len(parsed_content) - MAX_CHARS_PER_FILE
-                result.append(parsed_content[:MAX_CHARS_PER_FILE])
-                result.append(
+                section.append(parsed_content[:MAX_CHARS_PER_FILE])
+                section.append(
                     f"\n\n... [{dropped:,} characters truncated — upload a smaller file or "
                     f"ask about a specific section]"
                 )
             else:
-                result.append(parsed_content)
-            result.append("```\n")
+                section.append(parsed_content)
+            section.append(f"{fence_close}\n")
+
+        return idx, "\n".join(section)
+
+    result = ["📎 **Uploaded Workspace Files:**\n"]
+
+    # Parse all files in parallel — safe fallback to sequential if anything goes wrong
+    try:
+        indexed_files = list(enumerate(files, 1))
+        sections = {}
+
+        with ThreadPoolExecutor(max_workers=min(len(files), MAX_PARSE_WORKERS)) as executor:
+            futures = {executor.submit(parse_single, item): item[0] for item in indexed_files}
+            for future in as_completed(futures):
+                idx, section_text = future.result()
+                sections[idx] = section_text
+
+        # Reassemble in original file order (parallel can finish out of order)
+        for idx in sorted(sections.keys()):
+            result.append(sections[idx])
+
+    except Exception:
+        # Safe sequential fallback — identical behavior to original code
+        for idx, file in enumerate(files, 1):
+            filename = file.get('filename', f'file_{idx}')
+            base64_content = file.get('content', '')
+            size = file.get('size', 0)
+
+            lang = _get_code_fence(filename)
+            fence_open  = f"```{lang}" if lang else "```"
+            fence_close = "```"
+
+            result.append(f"\n### File {idx}: `{filename}` ({format_size(size)})\n")
+
+            parsed_content = parse_document(filename, base64_content)
+
+            if parsed_content == "[Image Data Attached for AI Vision Analysis]":
+                result.append(f"**Content:** {parsed_content}\n")
+            else:
+                result.append(f"**Content:**\n{fence_open}")
+                if len(parsed_content) > MAX_CHARS_PER_FILE:
+                    dropped = len(parsed_content) - MAX_CHARS_PER_FILE
+                    result.append(parsed_content[:MAX_CHARS_PER_FILE])
+                    result.append(
+                        f"\n\n... [{dropped:,} characters truncated — upload a smaller file or "
+                        f"ask about a specific section]"
+                    )
+                else:
+                    result.append(parsed_content)
+                result.append(f"{fence_close}\n")
+
+
 
     return "\n".join(result)
 

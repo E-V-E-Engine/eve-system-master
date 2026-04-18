@@ -9,17 +9,15 @@ FIXED:
 """
 
 from groq import Groq
-from openai import OpenAI
 import json
 import os
 from typing import List, Dict, Optional
 
 try:
-    from core.config import GROQ_API_KEY, GROQ_API_KEY_2, CEREBRAS_API_KEY
+    from core.config import GROQ_API_KEY, GROQ_API_KEY_2
 except ImportError:
-    GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
+    GROQ_API_KEY   = os.getenv("GROQ_API_KEY", "")
     GROQ_API_KEY_2 = os.getenv("GROQ_API_KEY_2", "")
-    CEREBRAS_API_KEY = os.getenv("CEREBRAS_API_KEY", "")
 
 
 class TaskPlanner:
@@ -30,22 +28,11 @@ class TaskPlanner:
 
     def __init__(self, groq_api_key: str):
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
-
-        # Backup Groq client — second account, same model, activated on 429
         self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
         if self.backup_client:
             print("   ✅ TaskPlanner: backup Groq key loaded (Key2)")
 
-        self.cerebras_client = None
-        self.cerebras_model = "llama3.1-8b"
-        if CEREBRAS_API_KEY:
-            try:
-                self.cerebras_client = OpenAI(
-                    api_key=CEREBRAS_API_KEY,
-                    base_url="https://api.cerebras.ai/v1",
-                )
-            except Exception:
-                pass
+
 
     # =========================================================================
     # MAIN PLANNING
@@ -56,10 +43,18 @@ class TaskPlanner:
         Break a task into execution steps.
         Returns: {"steps": [...], "is_multi_step": bool, "reasoning": str}
         """
+        _URGENCY_KEYWORDS = [
+            "urgent", "asap", "immediately", "critical", "emergency",
+            "right now", "quickly", "hurry", "rush", "priority",
+            "important", "fast", "need it now", "time sensitive"
+        ]
+        _is_urgent_fast = any(kw in message.lower() for kw in _URGENCY_KEYWORDS)
+
         if not self.client:
             return {
                 "steps": ["general"],
                 "is_multi_step": False,
+                "is_urgent": _is_urgent_fast,
                 "reasoning": "No AI planner available — single step",
             }
 
@@ -71,6 +66,7 @@ class TaskPlanner:
             return {
                 "steps": ["image_generation"],
                 "is_multi_step": False,
+                "is_urgent": _is_urgent_fast,
                 "reasoning": "User wants to generate an image",
             }
 
@@ -90,6 +86,7 @@ class TaskPlanner:
                 return {
                     "steps": ["coding"],
                     "is_multi_step": False,
+                    "is_urgent": _is_urgent_fast,
                     "reasoning": "Image file attached with a design/code request — sending directly to coding worker which has vision",
                 }
             
@@ -114,47 +111,57 @@ class TaskPlanner:
                 return {
                     "steps": ["analysis"],
                     "is_multi_step": False,
+                    "is_urgent": _is_urgent_fast,
                     "reasoning": "User uploaded a file and wants it summarized or explained",
                 }
 
-        # Fast-path: PDF/DOCX keyword detection (no LLM needed, always reliable)
-        # But skip the fast-path if the user ALSO wants research/analysis or coding
-        # Let the LLM planner decide to run ["analysis", "documentation"] or ["coding", "documentation"].
-        _COMPLEX_KEYWORDS = [
-            'analyse', 'analyze', 'analys', 'analyz', 'research', 'investigate', 'study',
-            'breakdown', 'break down', 'explore', 'deep dive', 'deep-dive',
-            'code', 'script', 'function', 'program', 'prgm', 'build', 'develop', 'app',
-            'python', 'java', 'c++', 'c#', 'javascript', 'typescript', 'sql', 'react'
+        # Fast-path: Explicit document generation requests
+        # BUT only if there are no other-task keywords alongside it.
+        # e.g. "give me html code and make that a pdf" → let AI planner handle (multi-step)
+        # e.g. "generate a pdf on WW2" → fast-path documentation (pure doc request)
+        _MIXED_INTENT_KEYWORDS = [
+            # Analysis/research intent
+            "analysis", "analyse", "analyze", "research", "compare", "comparison",
+            "evaluate", "evaluation", "review", "examine", "study", "investigate",
+            "breakdown", "break down", "pros and cons", "advantages", "disadvantages",
+            # Coding intent
+            "code", "html", "css", "javascript", "python", "java", "script",
+            "program", "function", "algorithm", "build", "create a", "write a",
+            "implement", "develop", "snippet", "class", "api",
         ]
-        needs_complex_routing = any(kw in message.lower() for kw in _COMPLEX_KEYWORDS)
-        if self._is_document_request(message) and not has_non_image_files and not needs_complex_routing:
-            print("\n[*] TASK PLAN (fast-path):")
+        _msg_lower_doc = message.lower()
+        _has_other_intent = any(kw in _msg_lower_doc for kw in _MIXED_INTENT_KEYWORDS)
+
+        if self._is_document_request(message) and not _has_other_intent:
+            print("\n📋 TASK PLAN (fast-path):")
             print("   Steps: documentation")
-            print("   Reason: PDF/DOCX keyword detected in message (no file uploaded)")
+            print("   Reason: Explicit document generation request")
             return {
                 "steps": ["documentation"],
                 "is_multi_step": False,
-                "reasoning": "User wants a PDF/DOCX document",
+                "is_urgent": _is_urgent_fast,
+                "reasoning": "User explicitly asked for a document/PDF",
             }
-
         prompt = self._build_planning_prompt(message, files)
 
+        # ── TIER 1: Groq primary (llama-3.3-70b-versatile) ───────────
         try:
             response = self.client.chat.completions.create(
                 model="llama-3.3-70b-versatile",
                 messages=[{"role": "user", "content": prompt}],
-                max_tokens=400,   # step_prompts JSON needs 250-350 tokens
+                max_tokens=400,
                 temperature=0.1,
                 response_format={"type": "json_object"},
             )
             result = json.loads(response.choices[0].message.content)
+            print("   🟡 TaskPlanner: Groq Key1")
             return self._parse_plan_result(result)
 
         except Exception as e:
             err_str = str(e)
             print(f"⚠️  Planning error: {err_str[:100]}")
 
-            # ── TIER 2: Backup Groq key (same model, different account) ──────
+            # ── TIER 3: Backup Groq key ───────────────────────────────────
             is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
             if is_rate_limit and self.backup_client:
                 try:
@@ -167,25 +174,11 @@ class TaskPlanner:
                         response_format={"type": "json_object"},
                     )
                     result = json.loads(response.choices[0].message.content)
-                    print("   ✅ Backup Groq key succeeded")
+                    print("   🔴 TaskPlanner: Groq Key2 [fallback]")
                     return self._parse_plan_result(result)
                 except Exception as k2_err:
                     print(f"   ⚠️  Backup Groq key (Key2) failed: {str(k2_err)[:100]}")
 
-            # ── TIER 3: Cerebras last resort ──────────────────────────────────
-            if self.cerebras_client:
-                try:
-                    print("   🔄 Planner using Cerebras fallback...")
-                    c_resp = self.cerebras_client.chat.completions.create(
-                        model=self.cerebras_model,
-                        messages=[{"role": "user", "content": prompt}],
-                        max_tokens=400,   # must match Groq limit — step_prompts needs space
-                        temperature=0.1,
-                    )
-                    result = json.loads(c_resp.choices[0].message.content)
-                    return self._parse_plan_result(result)
-                except Exception as c_err:
-                    print(f"   ⚠️  Cerebras planner failed: {c_err}")
             return self._default_plan()
 
     # =========================================================================
@@ -224,14 +217,19 @@ class TaskPlanner:
         raw_prompts = result.get("step_prompts", {})
         step_prompts = {}
         for step in valid_steps:
-            # Fallback if the LLM didn't provide a specific prompt for this step
             prompt_for_step = raw_prompts.get(step, f"Take care of the {step} part of the user's request.")
             step_prompts[step] = prompt_for_step
+
+        step_dependencies = result.get("step_dependencies", {})
+        step_headings = result.get("step_headings", {})
 
         plan = {
             "steps": valid_steps,
             "step_prompts": step_prompts,
+            "step_headings": step_headings,
+            "step_dependencies": step_dependencies,
             "is_multi_step": len(valid_steps) > 1,
+            "is_urgent": result.get("is_urgent", False),
             "reasoning": result.get("reasoning", "AI task planning"),
         }
         arrow = " \u2192 "
@@ -246,17 +244,18 @@ class TaskPlanner:
     # =========================================================================
 
     _IMAGE_PHRASES = [
+        # Only VERY EXPLICIT image generation phrases — must have generate/create/draw/make + image/photo/picture
         "generate image", "generate an image", "generate a image",
         "create image", "create an image", "create a image",
         "make image", "make an image", "make a image",
-        "draw a", "draw an", "draw me",
+        "draw a ", "draw an ", "draw me",
         "generate img", "create img", "make img",
         "generate pic", "create pic", "make pic",
         "generate photo", "create photo", "make photo",
         "generate picture", "create picture", "make picture",
-        "image of", "picture of", "photo of",
-        "render image", "render a", "visualize",
         "show me a picture", "show me an image",
+        # NOTE: Intentionally removed: 'image of', 'picture of', 'photo of', 'visualize', 'render'
+        # These are too broad and catch phrases like 'analysis report of WW2'
     ]
 
     def _is_image_request(self, message: str) -> bool:
@@ -311,41 +310,55 @@ ANY request to generate, create, draw, make, or render an image/picture/photo/ar
 The user wants an actual image, not code that would generate one.
 
 CRITICAL — DOCUMENT GENERATION (PDF/DOCX):
-If the user asks for a simple text PDF about a topic, use ["documentation"] ONLY.
-HOWEVER, if the user explicitly asks for BOTH code/analysis AND a PDF (e.g., "write Python code for X AND put it in a PDF", or "analyse X and make a PDF"), you MUST use a multi-step plan: ["coding", "documentation"] or ["analysis", "documentation"].
-The documentation worker is NOT a coder or a deep analyst. It only formats text. You must route to "coding" or "analysis" FIRST if the content requires heavy lifting before formatting.
+"documentation" MUST ONLY be used when the user EXPLICITLY says the words "PDF", "DOCX", "word document", "make a document", or "create a report as a file".
+The word "report" alone, "analysis report", "detailed report", or "write a report" does NOT mean PDF. It just means write text.
+Do NOT add a documentation step to produce a PDF unless the user literally used the word PDF or DOCX.
+
+CRITICAL — IMAGE GENERATION:
+"image_generation" MUST ONLY be used when the user EXPLICITLY says "generate image", "create image", "draw", "make a picture", etc.
+The phrase "picture of the situation" or "image of the problem" is NOT an image request. It is a figure of speech — route to ["analysis"] or ["coding"] instead.
 
 CRITICAL — FILE ANALYSIS (summarize/explain/read an uploaded file):
-When the user uploads a file (pdf, docx, txt, etc.) and asks to "summarise", "summarize", "explain", "what does this say", "analyze it", "brief me", "read this" — route to ["analysis"].
-The "documentation" step is ONLY for creating a NEW document from scratch.
+When the user uploads a file (pdf, docx, txt, etc.) and asks to summarise, explain, or analyze it — route to ["analysis"].
 Do NOT route file summarization or explanation tasks to "documentation".
+
+★ GOLDEN RULE — DEFAULT TO THE SIMPLEST PLAN:
+- If in any doubt about which multi-step plan to use → use a SINGLE step.
+- "write me code and an analysis" → ["coding", "analysis"] (NOT documentation)
+- "give me a detailed analysis report on X" → ["analysis"] (NOT documentation; user said 'report' not 'PDF')
+- "give me code for X and a report on Y" → ["coding", "analysis"] (still NOT documentation)
+- Only add "documentation" if the user literally writes PDF, DOCX, or 'as a file/document'.
 
 PLANNING RULES:
 1. DEFAULT to SINGLE STEP — most requests need just one type of work.
-2. Use MULTIPLE STEPS only when the user explicitly wants multiple DIFFERENT output types or heavy lifting before formatting.
+2. Use MULTIPLE steps only when the user clearly wants TWO DIFFERENT output types.
 3. Maximum 3 steps.
+4. DEPENDENCIES: If step B REQUIRES the output of step A, add it to step_dependencies. If two steps are COMPLETELY UNRELATED, leave dependencies empty.
+5. SUB-PROMPT ISOLATION: In a multi-step plan, explicitly tell each worker ONLY what it needs to do. 
+   - If generating a PDF/document is part of the user's request, the "documentation" step handles it. Do NOT tell the "coding" step about the PDF. The "coding" step should NOT write scripts (like using fpdf) to generate PDFs.
 
 Examples:
-- "write code and a report"                   → ["coding", "documentation"]
-- "analyze data and write report"             → ["analysis", "documentation"]
-- "write code to analyze"                     → ["coding"]  (single — just code)
-- "generate an image of a cat"               → ["image_generation"]
-- "research X and write about it"            → ["analysis", "documentation"]
-- "code a page like this [image]"            → ["coding"]  (single — vision coding)
-- "explain this code [image]"               → ["coding"]  (single — vision coding)
-- "pdf about sorting algorithms"            → ["documentation"]  (single - simple topic)
-- "give me a pdf with python code for X"    → ["coding", "documentation"] (multi-step - needs code first)
-- "analyze X and make it a pdf"             → ["analysis", "documentation"] (multi-step - needs research first)
-- "summarise this [docx file]"              → ["analysis"]  (single — analyzing uploaded file)
-- "what does this file say [pdf file]"      → ["analysis"]  (single — reading uploaded file)
-- "write code for fibonacci and a pdf about it" → ["coding", "documentation"]
+- "write code for fibonacci AND give me a PDF of it"  → ["coding", "documentation"] (doc depends on coding. coding prompt: "write fibonacci code". doc prompt: "convert the code to PDF")
+- "analyze data and write a report"                   → ["analysis"] (report = text, NOT a PDF)
+- "give me a detailed report on WW2"                  → ["analysis"] (report alone is NOT a PDF request)
+- "write code for fibonacci and analyze sorting"      → ["coding", "analysis"] (two unrelated tasks, parallel)
+- "write code to analyze X"                           → ["coding"] (single — just code)
+- "generate a PDF on sorting algorithms"              → ["documentation"] (user said PDF explicitly)
 
 Respond with JSON:
 {{
   "steps": ["type1", "type2"],
+  "is_urgent": false,  // Set to true ONLY if the user explicitly implies urgency or importance (e.g. "urgent", "asap", "emergency", "important", "critical")
   "step_prompts": {{
     "type1": "Specific instruction for the first worker",
     "type2": "Specific instruction for the second worker"
+  }},
+  "step_headings": {{
+    "type1": "Short, natural display title for this section (e.g. 'Python Code for X' or 'Analysis of Y')",
+    "type2": "Short, natural display title for this section"
+  }},
+  "step_dependencies": {{
+    "type2": ["type1"]  // Example: type2 requires type1 to finish first. Leave empty [] if independent.
   }},
   "reasoning": "what the user wants to accomplish"
 }}"""
@@ -359,6 +372,7 @@ Respond with JSON:
             "steps": ["general"],
             "step_prompts": {"general": ""},
             "is_multi_step": False,
+            "is_urgent": False,
             "reasoning": "Default single-step plan",
         }
 

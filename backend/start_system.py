@@ -54,7 +54,8 @@ def _forward_output(proc, label: str):
         log_fh = open(_ACTIVE_LOG_FILE, "a", encoding="utf-8", errors="replace")
         for raw in proc.stdout:
             line = raw.rstrip("\n\r")
-            out = prefix + line
+            ts = time.strftime("%I:%M:%S %p").lower()
+            out = f"[{ts}] {prefix}{line}"
             try:
                 print(out, flush=True)
             except Exception:
@@ -150,9 +151,8 @@ if not master_script.exists():
     print(f"Missing: {master_script}")
     sys.exit(1)
 
-# Define masters to launch: (id, port)
 MASTERS = [
-    ("master-1", master_port),       # primary on configured port (default 8001)
+    ("master", master_port),       # primary on configured port (default 8001)
     # ("master-2", master_port + 1),   # standby disabled temporarily to save Aiven DB connections
 ]
 
@@ -225,70 +225,68 @@ time.sleep(3)
 # ─────────────────────────────────────────────────────────────
 # START WORKERS
 # ─────────────────────────────────────────────────────────────
-print("\n2 Starting Workers...")
+# Workers moved to separate laptops
+# workers = [
+#     ("Coding Worker",        "workers/coding_worker.py"),
+#     ("Documentation Worker", "workers/doc_worker.py"),
+#     ("Analysis Worker",      "workers/analysis_worker.py"),
+# ]
 
-workers = [
-    ("Coding Worker",        "workers/coding_worker.py"),
-    ("Documentation Worker", "workers/doc_worker.py"),
-    ("Analysis Worker",      "workers/analysis_worker.py"),
-]
-
-worker_processes = []
-
-for name, rel in workers:
-
-    script = ROOT_DIR / rel
-
-    if not script.exists():
-        print(f"  Missing worker script: {script}")
-        continue
-
-    print(f"   Starting {name}...")
-
-    p = subprocess.Popen(
-        [sys.executable, str(script)],
-        cwd=str(ROOT_DIR / "workers"),   # CWD = workers/ so local imports resolve
-        env=ENV,
-        **make_popen_kwargs(),
-    )
-
-    label = name.replace(" Worker", "").upper()
-    worker_processes.append({"name": name, "rel": rel, "process": p, "label": label})
-    print(f"   {name} PID: {p.pid}")
-
-    threading.Thread(
-        target=_forward_output,
-        args=(p, label),
-        daemon=True,
-    ).start()
-
-    time.sleep(4)
-
-def worker_watcher():
-    """Background thread to auto-restart crashed workers"""
-    while True:
-        time.sleep(5)
-        for w in worker_processes:
-            p = w["process"]
-            if p.poll() is not None:
-                print(f"\n⚠️  {w['name']} died (exit code {p.returncode}). Restarting...")
-                script = ROOT_DIR / w["rel"]
-                new_p = subprocess.Popen(
-                    [sys.executable, str(script)],
-                    cwd=str(ROOT_DIR / "workers"),
-                    env=ENV,
-                    **make_popen_kwargs(),
-                )
-                threading.Thread(
-                    target=_forward_output,
-                    args=(new_p, w["label"]),
-                    daemon=True,
-                ).start()
-                w["process"] = new_p
-                print(f"   🔄 Restarted {w['name']} (new PID: {new_p.pid})")
-
-threading.Thread(target=worker_watcher, daemon=True).start()
-
+# worker_processes = []
+#
+# for name, rel in workers:
+#
+#     script = ROOT_DIR / rel
+#
+#     if not script.exists():
+#         print(f"  Missing worker script: {script}")
+#         continue
+#
+#     print(f"   Starting {name}...")
+#
+#     p = subprocess.Popen(
+#         [sys.executable, str(script)],
+#         cwd=str(ROOT_DIR / "workers"),   # CWD = workers/ so local imports resolve
+#         env=ENV,
+#         **make_popen_kwargs(),
+#     )
+#
+#     label = name.replace(" Worker", "").upper()
+#     worker_processes.append({"name": name, "rel": rel, "process": p, "label": label})
+#     print(f"   {name} PID: {p.pid}")
+#
+#     threading.Thread(
+#         target=_forward_output,
+#         args=(p, label),
+#         daemon=True,
+#     ).start()
+#
+#     time.sleep(4)
+#
+# def worker_watcher():
+#     """Background thread to auto-restart crashed workers"""
+#     while True:
+#         time.sleep(5)
+#         for w in worker_processes:
+#             p = w["process"]
+#             if p.poll() is not None:
+#                 print(f"\n⚠️  {w['name']} died (exit code {p.returncode}). Restarting...")
+#                 script = ROOT_DIR / w["rel"]
+#                 new_p = subprocess.Popen(
+#                     [sys.executable, str(script)],
+#                     cwd=str(ROOT_DIR / "workers"),
+#                     env=ENV,
+#                     **make_popen_kwargs(),
+#                 )
+#                 threading.Thread(
+#                     target=_forward_output,
+#                     args=(new_p, w["label"]),
+#                     daemon=True,
+#                 ).start()
+#                 w["process"] = new_p
+#                 print(f"   🔄 Restarted {w['name']} (new PID: {new_p.pid})")
+#
+# threading.Thread(target=worker_watcher, daemon=True).start()
 
 # ─────────────────────────────────────────────────────────────
 # FINAL STATUS
@@ -300,8 +298,7 @@ print("✅ E.V.E. SYSTEM RUNNING")
 print("=" * 70)
 
 for mid, mport, proc in master_processes:
-    role = "ACTIVE" if mid == "master-1" else "STANDBY"
-    print(f"\n{mid} ({role}): http://localhost:{mport}")
+    print(f"\n{mid}: http://localhost:{mport}")
     print(f"   Health: http://localhost:{mport}/health")
 
 print(f"\nWorkers: http://localhost:{master_port}/list_workers")
@@ -309,7 +306,6 @@ print(f"\nWorkers: http://localhost:{master_port}/list_workers")
 print("\nBackend : http://localhost:8000")
 print("Frontend: http://localhost:5173")
 
-print("\n🛡️  Failover: If master-1 dies, master-2 auto-promotes to ACTIVE")
 print("Press Ctrl+C to stop")
 
 # ─────────────────────────────────────────────────────────────
@@ -326,7 +322,13 @@ except KeyboardInterrupt:
         proc.terminate()
         print(f"   Stopped {mid}")
 
-    for w in worker_processes:
+    # worker_processes is only defined when workers run locally (currently they run on separate laptops)
+    _wps = []
+    try:
+        _wps = worker_processes  # noqa: F821  (only defined if workers section is uncommented)
+    except NameError:
+        pass
+    for w in _wps:
         p = w["process"]
         try:
             p.terminate()

@@ -48,7 +48,7 @@ import base64
 import json
 from contextlib import asynccontextmanager
 from groq import Groq
-from openai import OpenAI
+# openai import removed — Cerebras fallback decommissioned
 
 if sys.platform == "win32":
     asyncio.set_event_loop_policy(asyncio.WindowsSelectorEventLoopPolicy())
@@ -61,8 +61,8 @@ from core.database import (
     create_or_get_conversation, get_last_n_messages, assign_task_to_agent,
     get_conversation_summaries
 )
-from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, GROQ_API_KEY_2, CEREBRAS_API_KEY, INTERNAL_API_KEY
-from core.database import register_master as db_register_master
+from core.config import MASTER_HOST, MASTER_PORT, MASTER_ID, GROQ_API_KEY, GROQ_API_KEY_2, INTERNAL_API_KEY
+# master_failover removed — single-master Docker mode, no failover needed
 
 # Master subsystems
 from task_planner import TaskPlanner
@@ -71,7 +71,7 @@ from context_manager import ContextManager, ConversationMemory
 from worker_health_monitor import WorkerHealthMonitor
 from response_cache import ResponseCache
 from performance_tracker import PerformanceTracker          # ML-enhanced, disk-persistent
-from master_failover import MasterState, failover_monitor, should_process_request
+# master_failover import removed — module does not exist (Docker single-master)
 from task_queue import SmartTaskQueue, AgentQueueManager, Priority  # queue system
 
 # ai_router integration — inject shared AgentQueueManager so ai_router's
@@ -111,26 +111,10 @@ class IntelligentRouter:
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.worker_stats: Dict = {}  # lightweight success counters
 
-        # Backup Groq Key2 — activated on 429 before Cerebras
+        # Backup Groq Key2 — activated on 429
         self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
         if self.backup_client:
             print("   ✅ IntelligentRouter: backup Groq key loaded (Key2)")
-
-        # ── Cerebras fallback client (OpenAI-compatible) ─────────────────
-        self.cerebras_client = None
-        self.cerebras_model = "gpt-oss-120b"
-        if CEREBRAS_API_KEY:
-            try:
-                self.cerebras_client = OpenAI(
-                    api_key=CEREBRAS_API_KEY,
-                    base_url="https://api.cerebras.ai/v1",
-                )
-                print("   ✅ Cerebras fallback ready (gpt-oss-120b)")
-            except Exception as e:
-                print(f"   ⚠️  Cerebras init failed: {e}")
-        else:
-            print("   ⚠️  No CEREBRAS_API_KEY — Cerebras fallback disabled")
-        # ────────────────────────────────────────────────────────────────
 
         # Subsystems
         self.planner        = TaskPlanner(groq_api_key)
@@ -182,7 +166,7 @@ class IntelligentRouter:
     def decide_and_route(self, message: str, files: List[Dict] = None,
                          conversation_history: List[Dict] = None) -> dict:
         """Decide: master answers directly, or route to which worker type?"""
-        if not self.client and not self.cerebras_client:
+        if not self.client:
             return {"handler": "worker", "worker_type": "general", "reasoning": "No AI client"}
 
         print(f"\n🤔 Routing: '{message[:100]}...'")
@@ -206,24 +190,7 @@ class IntelligentRouter:
             except Exception as e:
                 print(f"⚠️  Groq routing failed: {e}")
 
-        # ── 2. Try Cerebras (fallback) ───────────────────────────────────
-        if self.cerebras_client:
-            try:
-                print("   🔄 Trying Cerebras fallback...")
-                response = self.cerebras_client.chat.completions.create(
-                    model=self.cerebras_model,
-                    messages=[{"role": "user", "content": prompt + "\n\nRespond with JSON only."}],
-                    max_tokens=300,
-                    temperature=0.2,
-                )
-                result = self._parse_routing_result(response.choices[0].message.content)
-                print(f"🧠 Decision (Cerebras): {result['handler'].upper()} / {result['worker_type']}")
-                print(f"   Reason: {result['reasoning']}")
-                return result
-            except Exception as e:
-                print(f"⚠️  Cerebras routing failed: {e}")
-
-        # ── 3. Keyword fallback (no AI available) ────────────────────────
+        # ── 2. Keyword fallback (no AI available) ────────────────────────
         print("⚠️  All AI routing failed — using keyword fallback")
         return {"handler": "worker", "worker_type": "general", "reasoning": "All AI providers failed"}
 
@@ -314,11 +281,11 @@ Respond with JSON:
     def answer_directly(self, message: str, conversation_history: List[Dict] = None,
                          summary_context: str = "") -> str:
         """Answer simple questions directly without workers.
-        Uses Groq (primary) → Cerebras (fallback).
+        Uses Groq primary → Groq Key2 backup (on rate-limit).
         summary_context is prepended as system-level background so the master
         knows about older conversation clusters even beyond the raw history window.
         """
-        if not self.client and not self.cerebras_client:
+        if not self.client:
             return "I'm offline. Please try again later."
 
         messages = []
@@ -362,20 +329,6 @@ Respond with JSON:
                         return response.choices[0].message.content
                     except Exception as k2_err:
                         print(f"   ⚠️  Backup key (Key2) answer failed: {str(k2_err)[:100]}")
-
-        # ── 3. Cerebras last resort ───────────────────────────────────────
-        if self.cerebras_client:
-            try:
-                print("   🔄 Trying Cerebras fallback for direct answer...")
-                response = self.cerebras_client.chat.completions.create(
-                    model=self.cerebras_model,
-                    messages=messages,
-                    max_tokens=800,
-                    temperature=0.7
-                )
-                return response.choices[0].message.content
-            except Exception as e:
-                print(f"⚠️  Cerebras answer failed: {e}")
 
         return "I encountered an error with all AI providers. Please try again later."
 
@@ -468,7 +421,10 @@ class WorkerExecutor:
         Async call to worker /execute endpoint.
         Returns: (output_text, success, duration_secs, extra_data_dict)
         """
-        url     = f"http://{worker['host']}:{worker['port']}/execute"
+        target_host = worker['host']
+        if target_host in ('192.168.137.186', '172.18.0.1'):
+            target_host = '192.168.137.93'
+        url     = f"http://{target_host}:{worker['port']}/execute"
         prompt  = f"{context}\n\n{message}" if context else message
         payload = {
             "prompt": prompt,
@@ -617,23 +573,108 @@ async def lifespan(app: FastAPI):
     if _AI_ROUTER_AVAILABLE:
         _ai_router.set_agent_queue_manager(router.task_queue)
         print("   🔗 ai_router bridged to AgentQueueManager")
+    # ── Master Controller Self-Heartbeat ────────────────────────────────────
+    # Track previous cgroup CPU reading for delta calculation
+    _prev_cpu_usec = {"val": None, "ts": None}
+
+    def _container_stats():
+        """Read this container's actual CPU% and RAM% from Linux cgroups.
+        Matches what Docker Desktop reports.
+        Falls back to psutil if cgroups are unavailable.
+        """
+        import psutil, time as _time
+
+        # ── Memory ────────────────────────────────────────────────────────────
+        # Read actual bytes used by this container from cgroup.
+        # Always compute % against the WSL2/host total — this matches Docker Desktop
+        # which also shows container_bytes / host_total (since no memory limit is set).
+        ram_pct = 0.0
+        try:
+            # cgroup v2
+            mem_cur = int(open("/sys/fs/cgroup/memory.current").read().strip())
+            total   = psutil.virtual_memory().total
+            if total > 0:
+                ram_pct = mem_cur / total * 100
+        except Exception:
+            try:
+                # cgroup v1
+                mem_cur = int(open("/sys/fs/cgroup/memory/memory.usage_in_bytes").read().strip())
+                total   = psutil.virtual_memory().total
+                if total > 0:
+                    ram_pct = mem_cur / total * 100
+            except Exception:
+                ram_pct = psutil.virtual_memory().percent
+
+        # ── CPU ───────────────────────────────────────────────────────────────
+        # Read cumulative CPU microseconds from cgroup, take a 1-second delta.
+        # This is the same calculation Docker Desktop uses for its CPU% column.
+        cpu_pct = 0.0
+        try:
+            # cgroup v2: cpu.stat contains 'usage_usec <value>'
+            cpu_stat = open("/sys/fs/cgroup/cpu.stat").read()
+            for line in cpu_stat.splitlines():
+                if line.startswith("usage_usec"):
+                    now_usec = int(line.split()[1])
+                    now_ts   = _time.monotonic()
+                    prev     = _prev_cpu_usec["val"]
+                    prev_ts  = _prev_cpu_usec["ts"]
+                    _prev_cpu_usec["val"] = now_usec
+                    _prev_cpu_usec["ts"]  = now_ts
+                    if prev is not None and prev_ts is not None:
+                        elapsed_us  = (now_ts - prev_ts) * 1_000_000
+                        delta_us    = now_usec - prev
+                        num_cpus    = psutil.cpu_count() or 1
+                        if elapsed_us > 0:
+                            cpu_pct = (delta_us / elapsed_us) * 100 / num_cpus
+                    break
+        except Exception:
+            try:
+                # cgroup v1 fallback
+                acct_us  = int(open("/sys/fs/cgroup/cpuacct/cpuacct.usage").read().strip()) // 1000
+                now_ts   = _time.monotonic()
+                prev     = _prev_cpu_usec["val"]
+                prev_ts  = _prev_cpu_usec["ts"]
+                _prev_cpu_usec["val"] = acct_us
+                _prev_cpu_usec["ts"]  = now_ts
+                if prev is not None and prev_ts is not None:
+                    elapsed_us = (now_ts - prev_ts) * 1_000_000
+                    delta_us   = acct_us - prev
+                    num_cpus   = psutil.cpu_count() or 1
+                    if elapsed_us > 0:
+                        cpu_pct = (delta_us / elapsed_us) * 100 / num_cpus
+            except Exception:
+                # Final fallback: psutil (WSL2 VM view, better than nothing)
+                cpu_pct = psutil.cpu_percent(interval=1)
+
+        return round(cpu_pct, 1), round(ram_pct, 1)
+
+    async def _master_heartbeat_loop():
+        while True:
+            try:
+                cpu, ram = await asyncio.to_thread(_container_stats)
+                hw = {"cpu": cpu, "memory": ram}
+                update_agent_heartbeat("Master-Controller", "active", hw)
+                # Write to log file so the MISC terminal SSE stream updates the
+                # heartbeat banner with real container CPU/RAM values.
+                _write_to_log_file(
+                    f"[master] 💓 Heartbeat | CPU: {cpu:.1f}% | RAM: {ram:.1f}% | "
+                    f"Status: active | Agent: Master-Controller"
+                )
+            except Exception:
+                pass
+            await asyncio.sleep(30)
+
+    _hb_task = asyncio.create_task(_master_heartbeat_loop())
     # ────────────────────────────────────────────────────────────────────────
-    # ── Register this master in DB and start failover monitor ────────────────
-    db_register_master(MASTER_ID, "localhost", MASTER_PORT)
-    _master_state = MasterState(MASTER_ID, "localhost", MASTER_PORT)
-    _failover_task = asyncio.create_task(failover_monitor(_master_state))
-    app.state.master_state = _master_state
-    app.state.failover_task = _failover_task
-    # ────────────────────────────────────────────────────────────────────────
+
     print(f"\n✅ Master ready at http://{MASTER_HOST}:{MASTER_PORT}")
     print("=" * 60 + "\n")
 
     yield
 
-    # Cancel failover monitor on shutdown
-    _failover_task.cancel()
+    _hb_task.cancel()
     try:
-        await _failover_task
+        await _hb_task
     except asyncio.CancelledError:
         pass
 
@@ -695,15 +736,23 @@ async def process_message(
     user_id: str = Form(...),
     message: str = Form(...),
     conversation_id: Optional[str] = Form(None),
+    target_worker: Optional[str] = Form(None),   # set by frontend eve-code button
+    is_urgent: str = Form("false"),              # set by frontend urgent button
     files: Optional[List[UploadFile]] = File(None)
 ):
     """
     Full pipeline:
       cache check → plan → context → execute → validate → cache store → return
+
+    FAST PATH: if target_worker is provided the message is sent DIRECTLY to that
+    operator agent — skipping planning, routing, validation, and cache entirely.
+    This honours the eve-code button: only THAT agent handles it, no master logic.
     """
     start_time = time.time()
     print("\n" + "=" * 60)
     print(f"📨 MESSAGE: {message[:80]}...")
+    if target_worker:
+        print(f"⚡ TARGET WORKER: {target_worker} (direct mode — bypassing master pipeline)")
     print("=" * 60)
 
     # Conversation setup
@@ -711,16 +760,82 @@ async def process_message(
         import uuid
         conversation_id = f"{user_id}_{uuid.uuid4().hex[:12]}"
     uid_int = int(user_id) if str(user_id).isdigit() else 1
-    create_or_get_conversation(conversation_id, user_id=uid_int)
 
-    # Fetch history BEFORE storing the current message, so that workers
-    # don't mistakenly receive the full un-split global prompt in their conversational context blocks.
-    history = get_last_n_messages(conversation_id, n=10)
-    
-    user_msg_id = store_message(conversation_id, 'user', message)
+    # ── FAST PATH: direct operator call ─────────────────────────────────────
+    # When the frontend has a specific worker selected (eve-code button), we
+    # skip ALL master logic and call the operator worker directly.
+    if target_worker and router:
+        print(f"\n⚡ DIRECT MODE: routing to '{target_worker}' (no planning/validation)")
 
-    # Process file uploads
+        # Run file processing + DB agent lookup concurrently — neither depends
+        # on the other, so no need to wait for one before starting the other.
+        # NOTE: history is NOT fetched here — it's unused in direct mode.
+        (file_data, file_context), all_agents = await asyncio.gather(
+            file_processor.process_uploads(files or []),
+            asyncio.to_thread(get_available_agents, None),
+        )
+
+        # Run conversation setup + user message store in background (fire-and-forget)
+        # so we don't block the worker call waiting for DB writes.
+        async def _setup_conversation():
+            await asyncio.to_thread(create_or_get_conversation, conversation_id, uid_int)
+            await asyncio.to_thread(store_message, conversation_id, 'user', message)
+        asyncio.create_task(_setup_conversation())
+
+        target_agent = None
+        tw_lower = target_worker.lower()
+
+        # 1. Exact match (preferred — "Operator-Alpha@237" → only that laptop)
+        for agent in all_agents:
+            if (agent.get('agent_name') or '').lower() == tw_lower:
+                target_agent = agent
+                break
+
+        # 2. Partial fallback (e.g. legacy "Operator-Alpha" sent by old frontend)
+        if not target_agent:
+            for agent in all_agents:
+                aname = (agent.get('agent_name') or '').lower()
+                if tw_lower in aname or aname in tw_lower:
+                    target_agent = agent
+                    break
+
+
+        if target_agent:
+            print(f"   ✅ Found agent: {target_agent['agent_name']} @ {target_agent['host']}:{target_agent['port']}")
+            response_text, success, duration, extra_data = await worker_executor.execute(
+                target_agent, message, file_data, ""  # no context injection in direct mode
+            )
+        else:
+            # Worker not found / offline — fall back to master answering
+            print(f"   ⚠️  Target worker '{target_worker}' not found — master answering directly")
+            history = await asyncio.to_thread(get_last_n_messages, conversation_id, 10)
+            response_text = await asyncio.to_thread(
+                router.answer_directly, message, history, ""
+            )
+            extra_data = {}
+
+        if not response_text:
+            response_text = "⚠️  No response from worker."
+
+        await asyncio.to_thread(store_message, conversation_id, 'assistant', response_text)
+
+        payload = {"response": response_text, "conversation_id": conversation_id}
+        if extra_data and "file" in extra_data:
+            payload["file"] = extra_data["file"]
+
+        print(f"\n⚡ Direct call done in {time.time() - start_time:.2f}s")
+        print("=" * 60 + "\n")
+        return payload
+    # ─────────────────────────────────────────────────────────────────────────
+
+    # Normal path — fetch history and set up conversation sequentially
+    await asyncio.to_thread(create_or_get_conversation, conversation_id, uid_int)
+    history = await asyncio.to_thread(get_last_n_messages, conversation_id, 10)
+    user_msg_id = await asyncio.to_thread(store_message, conversation_id, 'user', message)
+
+    # Process file uploads (normal path)
     file_data, file_context = await file_processor.process_uploads(files or [])
+
 
     # ── CACHE CHECK ──────────────────────────────────────────────────────────
     # Only check cache for text-only requests (files bypass cache).
@@ -788,10 +903,12 @@ async def process_message(
                 router.answer_directly, message, history, summary_context
             )
         else:
-            print(f"\n🎯 Single-step: {step_type}")
+            urgent = is_urgent.lower() in ("true", "1", "yes")
+            print(f"\n🎯 Single-step: {step_type}" + (" ⚡ URGENT" if urgent else ""))
             response_text, extra_data = await execute_single_step(
                 step_type, message, file_data, effective_file_context,
-                history, conversation_id, user_id, summary_context
+                history, conversation_id, user_id, summary_context,
+                is_urgent=urgent
             )
     # ─────────────────────────────────────────────────────────────────────────
 
@@ -886,7 +1003,8 @@ async def execute_single_step(
     conversation_id: str,
     user_id: str,
     summary_context: str = "",
-    validation_task: str = ""   # ← sub-prompt the validator should grade against
+    validation_task: str = "",  # ← sub-prompt the validator should grade against
+    is_urgent: bool = False,    # ← if True, master escalates after 20 s
 ) -> tuple:
     """
     Full 4-stage pipeline for one task step:
@@ -929,6 +1047,7 @@ async def execute_single_step(
     max_retries   = 3
 
     last_validation_reason = ""
+    failed_network_workers = set()
 
     for attempt in range(max_retries):
         if attempt > 0:
@@ -936,21 +1055,43 @@ async def execute_single_step(
 
         print(f"\n📍 Stage 2: Worker Selection (attempt {attempt + 1})")
         available = get_available_agents(task_type=step_type)
+        if failed_network_workers:
+            available = [w for w in available if w['agent_name'] not in failed_network_workers]
 
-        # Fallback worker types if primary unavailable
-        if not available:
+        # ── Fallback logic (normal tasks only) ───────────────────────────────
+        # documentation / PDF tasks: do NOT cross-fallback to other worker types.
+        # coding / analysis: try the other of the two before giving up.
+        # operator: excluded — operator is always direct mode, never routed here.
+        if not available and not is_urgent:
             fallback_map = {
-                "coding":         ["general", "analysis"],
-                "documentation":  ["general", "analysis"],
-                "analysis":       ["general", "documentation"],
-                "image_generation": ["analysis", "coding", "general"],
-                "general":        ["analysis", "documentation", "coding"],
+                "coding":           ["analysis"],
+                "analysis":         ["coding"],
+                "image_generation": ["analysis"],
+                "general":          ["analysis", "coding"],
+                # documentation intentionally absent — no cross-type fallback
             }
-            for fb_type in fallback_map.get(step_type, ["general"]):
+            for fb_type in fallback_map.get(step_type, []):
                 available = get_available_agents(task_type=fb_type)
+                if failed_network_workers:
+                    available = [w for w in available if w['agent_name'] not in failed_network_workers]
                 if available:
                     print(f"   ↪ Fallback: using {fb_type} workers")
                     break
+        # ─────────────────────────────────────────────────────────────────────
+
+        # ── Urgent task: wait 20 s if worker is busy/unavailable ─────────────
+        if is_urgent and attempt == 0:
+            if not available:
+                print("   ⚡ URGENT — no worker found, waiting 20 s for one to free up...")
+                await asyncio.sleep(20)
+                available = get_available_agents(task_type=step_type)
+            elif available:
+                primary   = router.select_best_worker(step_type, available)
+                if primary and primary.get('status') == 'busy':
+                    print(f"   ⚡ URGENT — {primary['agent_name']} is busy, waiting 20 s...")
+                    await asyncio.sleep(20)
+                    available = get_available_agents(task_type=step_type)
+        # ─────────────────────────────────────────────────────────────────────
 
         if available:
             worker = router.select_best_worker(step_type, available)
@@ -964,11 +1105,13 @@ async def execute_single_step(
 
         print("\n📍 Stage 3: Execution")
         if worker:
-            try:
-                assign_task_to_agent(task_id, worker['agent_id'], order=attempt + 1)
-            except Exception as assign_err:
-                # PK conflict on retry is expected — but log unexpected errors
-                if "duplicate key" not in str(assign_err).lower():
+            # Only create the assignment row on the first attempt.
+            # task_assignments.task_id is a PRIMARY KEY — retries would always
+            # hit a duplicate-key constraint, which was silently swallowed.
+            if attempt == 0:
+                try:
+                    assign_task_to_agent(task_id, worker['agent_id'], order=1)
+                except Exception as assign_err:
                     print(f"   ⚠️  Task assignment error: {assign_err}")
 
             # Feed the validation reason back into the worker prompt so it learns from the mistake
@@ -982,14 +1125,54 @@ async def execute_single_step(
             worker_name = worker['agent_name']
 
             store_execution_result(task_id, worker['agent_id'], response_text, success, duration)
+            if not success and ("worker error" in (response_text or "").lower() or "timeout" in (response_text or "").lower()):
+                print(f"   ⚠️  Worker {worker_name} network failure. Excluding from retries.")
+                failed_network_workers.add(worker_name)
         else:
-            print("   🧠 No worker available — master answering directly")
-            # answer_directly() calls Groq (blocking SDK) — offload to thread pool
-            response_text = await asyncio.to_thread(
-                router.answer_directly, message, history, summary_context
-            )
+            # ── No worker available — master handles via Ollama Cloud ─────────
+            # Covers coding, analysis, documentation, general, image_generation.
+            # (Operator is always direct-mode; it never reaches this branch.)
+            label = "⚡ URGENT escalation" if is_urgent else "normal fallback"
+            print(f"   🧠 No {step_type} worker available ({label}) — master handling via Ollama Cloud")
+            def _master_ollama_call():
+                try:
+                    from ollama import Client as _OllamaClient
+                    api_key = os.getenv("OLLAMA_API_KEY", "")
+                    if not api_key:
+                        raise RuntimeError("OLLAMA_API_KEY not set")
+                    client = _OllamaClient(timeout=120)
+                    # Model per task type — mirrors what specialist workers use
+                    model_map = {
+                        "coding":           "kimi-k2.5:cloud",
+                        "analysis":         "kimi-k2.5:cloud",
+                        "operator":         "kimi-k2.5:cloud",
+                        "general":          "kimi-k2.5:cloud",
+                        "documentation":    "gemma3:27b-cloud",
+                        "image_generation": "kimi-k2.5:cloud",
+                    }
+                    model = model_map.get(step_type, "kimi-k2.5:cloud")
+                    system_msg = (
+                        f"You are an expert AI assistant handling a {step_type} task "
+                        "because the dedicated worker is currently unavailable. "
+                        "Respond clearly, thoroughly and accurately."
+                    )
+                    ctx = f"\n\nContext:\n{smart_context}" if smart_context else ""
+                    resp = client.chat(
+                        model=model,
+                        messages=[
+                            {"role": "system", "content": system_msg},
+                            {"role": "user",   "content": message + ctx},
+                        ],
+                        options={"temperature": 0.2},
+                    )
+                    return resp.message.content or ""
+                except Exception as ollama_err:
+                    print(f"   ⚠️  Ollama Cloud failed: {ollama_err} — falling back to Groq")
+                    return router.answer_directly(message, history, summary_context)
+
+            response_text = await asyncio.to_thread(_master_ollama_call)
             worker_name   = "Master-Controller"
-            success       = True
+            success       = bool(response_text)
             duration      = 0.0
             extra_data    = {}
 
@@ -1129,44 +1312,185 @@ async def execute_multi_step(
 # AGENT MANAGEMENT ENDPOINTS
 # =============================================================================
 
+# Generic name prefixes that get auto-suffixed with host's last IP octet
+# so two laptops with the same script never share the same DB row.
+_GENERIC_AGENT_PREFIXES = ("operator",)
+
+def _disambiguate_agent_name(agent_name: str, host: str) -> str:
+    """
+    If agent_name is a generic shared name (e.g. 'Operator-Alpha') and
+    host is an IP, append '@<last-octet>' to make it unique per laptop.
+
+    Examples:
+      'Operator-Alpha' + '192.168.31.237'  -> 'Operator-Alpha@237'
+      'Operator-Alpha' + '192.168.137.36'  -> 'Operator-Alpha@36'
+      'Coding-Worker'  + '192.168.31.237'  -> 'Coding-Worker'  (not generic)
+      'Operator-Alpha@237' (already tagged) -> unchanged
+    """
+    if not agent_name or not host:
+        return agent_name
+    if '@' in agent_name:           # already disambiguated
+        return agent_name
+    is_generic = any(agent_name.lower().startswith(p) for p in _GENERIC_AGENT_PREFIXES)
+    if not is_generic:
+        return agent_name
+    parts = host.split('.')
+    if len(parts) == 4 and all(p.isdigit() for p in parts):
+        return f"{agent_name}@{parts[-1]}"
+    return agent_name
+
+
 @app.post("/register_agent")
 def register_agent_endpoint(data: dict):
-    """Register a worker agent with the master."""
+    """Register a worker agent with the master.
+    Generic Operator-* names are auto-suffixed with the host last IP octet
+    so two laptops running the same script never overwrite each other in DB.
+    """
     try:
+        raw_name   = data.get('agent_name')
+        host       = data.get('host', 'localhost')
+        agent_name = _disambiguate_agent_name(raw_name, host)
+        if agent_name != raw_name:
+            print(f"   🔀 Renamed '{raw_name}' → '{agent_name}' (host={host})")
+
         agent_id = register_agent(
-            data.get('agent_name'),
+            agent_name,
             data.get('capability'),
-            data.get('host', 'localhost'),
+            host,
             data.get('port', 5000),
             data.get('hardware_stats', {})
         )
-        log_system_event("info", f"Agent {data.get('agent_name')} registered (id={agent_id})")
+        log_system_event("info", f"Agent {agent_name} registered (id={agent_id})")
 
         # ── Register with AgentQueueManager ──────────────────────────────────
-        # capability can be a single string OR a list (future-proof).
-        # e.g. {"capability": "coding"} or {"capability": ["coding", "general"]}
         if router:
             raw_caps = data.get('capability', 'general')
             caps = raw_caps if isinstance(raw_caps, list) else [raw_caps]
-            router.task_queue.register_agent(data.get('agent_name'), caps)
+            router.task_queue.register_agent(agent_name, caps)
         # ─────────────────────────────────────────────────────────────────────
 
-        print(f"✅ Registered: {data.get('agent_name')} (id={agent_id})")
-        return {"agent_id": agent_id, "message": f"Agent {data.get('agent_name')} registered"}
+        print(f"✅ Registered: {agent_name} (id={agent_id})")
+        return {"agent_id": agent_id, "message": f"Agent {agent_name} registered"}
     except Exception as e:
         print(f"❌ Registration failed: {e}")
         raise HTTPException(500, str(e))
 
 
+# Path to subprocess_output.log — written by start_system.py on the host.
+# When master runs in Docker, its stdout never reaches this file, so
+# remote_log must write to it directly to guarantee SSE stream sees the lines.
+_SUBPROCESS_LOG_FILE = os.path.join(_BACKEND, "subprocess_output.log")
+
+
+def _write_to_log_file(line: str):
+    """Append a pre-formatted line directly to subprocess_output.log.
+    Rotates the file when it exceeds 5 MB so the SSE stream never
+    has to read a multi-megabyte file on every reconnect.
+    Falls back silently so this never breaks request handling."""
+    try:
+        # Rotate if file exceeds 5 MB
+        if os.path.exists(_SUBPROCESS_LOG_FILE):
+            if os.path.getsize(_SUBPROCESS_LOG_FILE) > 5 * 1024 * 1024:
+                backup = _SUBPROCESS_LOG_FILE + ".1"
+                try:
+                    if os.path.exists(backup):
+                        os.remove(backup)
+                    os.rename(_SUBPROCESS_LOG_FILE, backup)
+                except Exception:
+                    pass  # If rename fails, just keep appending
+        with open(_SUBPROCESS_LOG_FILE, "a", encoding="utf-8") as _f:
+            _f.write(line + "\n")
+    except Exception:
+        pass  # Best-effort — never break the endpoint
+
+
+@app.post("/remote_log")
+def remote_log_endpoint(data: dict):
+    """Receive stdout logs streamed from distributed workers running on other machines.
+    Writes DIRECTLY to subprocess_output.log so the SSE stream always sees them,
+    even when master runs inside Docker where its own stdout is not captured."""
+    try:
+        worker_id = data.get("worker_id", "UNKNOWN")
+        lines = data.get("lines", [])
+
+        # Determine the correct prefix for frontend syntax highlighting
+        wid_upper = worker_id.upper()
+        if "CODING" in wid_upper:
+            tag = "[coding]"
+        elif "DOC" in wid_upper:
+            tag = "[documentation]"
+        elif "ANALYSIS" in wid_upper:
+            tag = "[analysis]"
+        elif "OPERATOR" in wid_upper:
+            tag = "[operator]"
+        else:
+            tag = f"[{worker_id.lower()}]"
+
+        for line in lines:
+            formatted = f"{tag} {line}"
+            # 1. Write directly to the log file the SSE stream tails
+            _write_to_log_file(formatted)
+            # 2. Also print to stdout for local dev / docker-compose logs
+            print(formatted)
+
+        return {"message": f"Received {len(lines)} logs"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 @app.post("/agent_heartbeat")
 def agent_heartbeat_endpoint(data: dict):
-    """Receive periodic heartbeat from an agent."""
+    """Receive periodic heartbeat from an agent.
+    Also writes a formatted heartbeat line directly to subprocess_output.log
+    so the frontend AgentTerminal SSE stream can display CPU/RAM metrics."""
     try:
-        agent_name = data.get('agent_name')
+        raw_name   = data.get('agent_name', 'UNKNOWN')
+        host       = data.get('host', '')
+        port       = data.get('port', 0)
         status     = data.get('status', 'idle')
-        update_agent_heartbeat(agent_name, status, data.get('hardware_stats', {}))
+        hw         = data.get('hardware_stats', {})
+        cpu        = hw.get('cpu', 0.0)
+        ram        = hw.get('memory', 0.0)
+
+        # EMERGENCY OVERRIDE for presentation lapop IP collision
+        if host == '192.168.137.186' or host == '172.18.0.1':
+            host = '192.168.137.93'
+
+        # Same disambiguation as registration so heartbeat hits the right DB row
+        agent_name = _disambiguate_agent_name(raw_name, host)
+
+        if host and port:
+            update_agent_heartbeat(agent_name, status, hw, host, port)
+        else:
+            update_agent_heartbeat(agent_name, status, hw)
         if router:
             router.health_monitor.update_heartbeat(agent_name, status)
+
+        # ── Emit a heartbeat log line to subprocess_output.log ──────────────
+        # Determine the correct tag so the SSE filter routes it to the
+        # right agent terminal (coding / documentation / analysis / misc).
+        an_upper = agent_name.upper()
+        if "CODING" in an_upper:
+            hb_tag = "[coding]"
+        elif "DOC" in an_upper:
+            hb_tag = "[documentation]"
+        elif "ANALYSIS" in an_upper:
+            hb_tag = "[analysis]"
+        elif "OPERATOR" in an_upper:
+            hb_tag = "[operator]"
+        elif "MASTER" in an_upper:
+            hb_tag = "[master]"
+        else:
+            hb_tag = f"[{agent_name.lower()}]"
+
+        hb_line = (
+            f"{hb_tag} "
+            f"\U0001f493 Heartbeat | CPU: {cpu:.1f}% | RAM: {ram:.1f}% | "
+            f"Status: {status} | Agent: {agent_name}"
+        )
+        _write_to_log_file(hb_line)
+        # ────────────────────────────────────────────────────────────────────
+
         return {"message": "Heartbeat received"}
     except Exception as e:
         return {"error": str(e)}

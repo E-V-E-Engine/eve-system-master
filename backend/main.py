@@ -78,13 +78,30 @@ def get_subprocess_logs(limit: int = 200):
     with subprocess_lock:
         return subprocess_logs[-limit:] if subprocess_logs else []
 
+from prometheus_fastapi_instrumentator import Instrumentator
+
 app = FastAPI(title="E.V.E Backend")
+Instrumentator().instrument(app).expose(app, endpoint="/metrics")
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=[
-        "http://localhost:5173", "http://localhost:3000", "http://localhost:5174",
-        "http://127.0.0.1:5173", "http://127.0.0.1:3000", "http://127.0.0.1:5174"
+        "http://localhost:5173", "http://localhost:3000",
+        "http://127.0.0.1:5173", "http://127.0.0.1:3000",
+        "http://localhost:8000", "http://127.0.0.1:8000",
+        # Hostname-based laptop access:
+        "http://KannansPC.local:8000",
+        "http://megha.local:8000",
+        "http://Niyati.local:8000",
+        "http://parvathy.local:8000",
+        "http://parvathy.local:5173",
+        "http://KannansPC.local:5173",
+        "http://megha.local:5173",
+        "http://Niyati.local:5173",
+        # IP-based access (for phones and devices on the same LAN):
+        "http://192.168.1.8:8000",
+        "http://192.168.1.8:5173",
+        "http://192.168.1.8:3000",
     ],
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
@@ -109,10 +126,6 @@ app.include_router(system.router)
 # Set subprocess logger for logs router
 logs.set_subprocess_logger(get_subprocess_logs)
 
-
-@app.get("/")
-def root():
-    return {"message": "E.V.E Backend is running on port 8000"}
 
 
 @app.get("/health")
@@ -181,6 +194,24 @@ def _start_eve_system():
         print("    Manually run:  python start_system.py")
         return
 
+    # ANSI colors
+    C = '\033[96m'  # Cyan
+    M = '\033[95m'  # Magenta
+    Y = '\033[93m'  # Yellow
+    W = '\033[0m'   # Reset
+
+    ascii_art = f"""
+{C}    ███████╗   ██╗   ██╗   ███████╗{W}
+{C}    ██╔════╝   ██║   ██║   ██╔════╝{W}
+{C}    █████╗     ██║   ██║   █████╗  {W}
+{C}    ██╔══╝  {M}   ╚██╗ ██╔╝{C}   ██╔══╝  {W}
+{C}    ███████╗{M}    ╚████╔╝ {C}   ███████╗{W}
+{C}    ╚══════╝{M}     ╚═══╝  {C}   ╚══════╝{W}
+
+{Y}    [ EXECUTION VERSATILITY ENGINE ]{W}
+{W}    Initializing distributed orchestration...{W}
+    """
+    print(ascii_art)
     print("\n🚀 Auto-launching E.V.E. system (master:8001 + workers)...")
 
     try:
@@ -258,3 +289,33 @@ threading.Thread(target=_start_eve_system, daemon=True).start()
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=False)
+    
+from fastapi.responses import FileResponse
+from pathlib import Path as _Path
+
+_DIST = _Path(__file__).parent.parent / 'frontend' / 'dist'
+
+if _DIST.exists():
+    app.mount('/assets', StaticFiles(
+        directory=str(_DIST / 'assets')), name='vite_assets')
+
+@app.get('/{full_path:path}', include_in_schema=False)
+async def _serve_spa(full_path: str = ''):
+    skip = ('api/', 'auth/', 'static/', 'assets/')
+    if any(full_path.startswith(s) for s in skip):
+        from fastapi import HTTPException
+        raise HTTPException(404)
+        
+    if full_path:
+        try:
+            req_file = (_DIST / full_path).resolve()
+            if req_file.exists() and req_file.is_file() and str(req_file).startswith(str(_DIST.resolve())):
+                return FileResponse(str(req_file))
+        except Exception:
+            pass
+            
+    idx = _DIST / 'index.html'
+    if idx.exists():
+        return FileResponse(str(idx), headers={"Cache-Control": "no-cache, no-store, must-revalidate"})
+    return {'message': 'Run npm run build in frontend/ first'}
+
