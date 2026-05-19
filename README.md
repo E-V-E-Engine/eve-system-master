@@ -198,15 +198,29 @@ Built with **React 19 + Vite 7 + TailwindCSS v4**
 
 `eve-code` is a **standalone CLI agentic assistant** running 100% locally via Ollama. It also powers **Operator-Alpha** on the web.
 
+**Installation:**
+```bat
+cd eve-code
+install.bat
+```
+*(Or manually run `pip install -e .`)*
+
+**Commands:**
 ```bash
-# Chat mode (local model)
-python eve-code/main.py
+# Fast Q&A Mode (qwen2.5-coder:3b, 4K context)
+eve-code chat
 
-# Cloud mode (Ollama Cloud — kimi-k2.5:cloud)
-python eve-code/main.py --cloud
+# Overdrive / Agentic Mode (qwen2.5-coder:7b, 8K+ context)
+eve-code deep
 
-# Overdrive / extended context
-python eve-code/main.py --deep
+# Cloud Protocol (kimi-k2.5:cloud, 128K context)
+eve-code cloud
+
+# Hybrid Mode: Background API Worker + Local Foreground REPL
+eve-code operator
+
+# Single question mode
+eve-code ask "How do I list files in Python?"
 ```
 
 > Similar to Claude Code or GitHub Copilot CLI — reads, writes, and executes on your filesystem.
