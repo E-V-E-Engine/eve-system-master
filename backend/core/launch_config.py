@@ -1,5 +1,29 @@
 """Select the EVE processes to start on this machine."""
 
+from pathlib import Path
+import subprocess
+
+
+WORKER_BACKEND = Path(__file__).resolve().parents[2] / "runtime" / "worker" / "backend"
+
+
+def ensure_workers(targets, backend=WORKER_BACKEND):
+    """Only initialize a missing submodule when this host runs workers."""
+    if not targets:
+        return
+    if not (backend / "workers").is_dir() and (backend.parents[2] / ".git").exists():
+        try:
+            subprocess.run(
+                ["git", "submodule", "update", "--init", "--", "runtime/worker"],
+                cwd=backend.parents[2], check=True, timeout=120,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError("Could not initialize the worker checkout. Run git submodule update --init runtime/worker") from exc
+    for _, rel in targets:
+        if not (backend / rel).is_file():
+            raise RuntimeError(f"Missing {rel}. Run git submodule update --init runtime/worker before startup.")
+
+
 WORKER_SCRIPTS = {
     "analysis": ("Analysis Worker", "workers/analysis_worker.py"),
     "coding": ("Coding Worker", "workers/coding_worker.py"),

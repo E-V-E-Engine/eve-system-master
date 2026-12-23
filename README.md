@@ -2,13 +2,25 @@
 
 > **Execution Versatility Engine** — AI-powered multi-worker system with distributed task processing
 
+## Master and workers
+
+This repository owns the API, scheduler, chat and monitoring. The [worker repository](https://github.com/E-V-E-Engine/eve-system-worker) owns coding, documentation and analysis. A Git submodule at `runtime/worker` pins the worker revision used for single-PC mode and integration tests. See the [project synopsis](docs/Synopsis.pdf) and [database diagram](docs/er.pdf).
+
+For a new installation use `git clone --recurse-submodules https://github.com/E-V-E-Engine/eve-system-master.git`. After switching branches or pulling an update, run the following from the repository root before starting Docker or running tests.
+
+~~~sh
+git submodule update --init -- runtime/worker
+~~~
+
+Python startup initializes a missing submodule when local workers are selected. The first checkout requires Git and network access. Later starts use the local files. Keep the submodule on its pinned commit and configure local workers in `backend/.env` at the master root. Existing execution receipts stay in `backend/.receipts`. Master-only mode with no local workers does not require the submodule.
+
 ## Automated checks
 
 [EVE CI](.github/workflows/ci.yml) runs on pushes, pull requests and manual dispatch. The three jobs run independently on hosted Linux runners. No repository secrets or local Docker installation are required.
 
 - **Backend** installs Python 3.11 dependencies and runs unittest discovery with disposable PostgreSQL 16. Skipped tests fail the job.
 - **Frontend** builds the locked dependencies and opens the production build in Chrome. Simulated API responses exercise progress, reload, cancellation and multiple file cards.
-- **Docker** builds the master and worker images, starts PostgreSQL, checks the API through Nginx, verifies all three worker registrations, checks Grafana health and queries Prometheus for a fresh queue metric. CI generates temporary credentials and uses the same authenticated scrape configuration as the local stack.
+- **Docker** checks single-PC startup, builds a separate image from the pinned worker source, starts PostgreSQL, checks the API through Nginx, verifies all three worker registrations, checks Grafana health and queries Prometheus for a fresh queue metric. CI generates temporary credentials and uses the same authenticated scrape configuration as the local stack.
 
 These checks do not deploy services, publish images, or call live model providers. The Docker job runs on a clean hosted runner and uses disposable data. Keep local credentials out of the checkout.
 
@@ -104,8 +116,10 @@ To run the master/backend on one machine and access it from others on your netwo
    ```env
    VITE_API_URL=http://<BACKEND_IP>:8000
    ```
-3. On each worker machine, set `EVE_ROLE=worker`, `EVE_WORKERS` to the desired worker, `MASTER_HOST` to the master machine, and `WORKER_HOST` to the worker machine's reachable address. Start the worker with `python start_system.py` from `backend`. For a custom master URL or reverse proxy, set `EVE_MASTER_URL` to the complete base URL.
-4. Run the frontend with `npm run dev -- --host` on a trusted network. For worker containers, use Compose with `--env-file backend/.env` if `WORKER_SCRIPT` and `WORKER_PORT` are defined there. The ports are 5001 for coding, 5002 for documentation, and 5003 for analysis.
+3. On separate worker machines, follow the [standalone worker setup](https://github.com/E-V-E-Engine/eve-system-worker/tree/141ae946054c59359d20247abe2a865515c54d5e) for the tested revision. Use the same INTERNAL_API_KEY and a WORKER_HOST reachable from the master. Worker ports are 5001 for coding, 5002 for documentation and 5003 for analysis.
+4. Run the frontend with `npm run dev -- --host` only on a trusted network.
+
+Windows launchers live in [scripts](scripts). For Docker start and stop, set GRAFANA_ADMIN_PASSWORD in the current shell and run the corresponding batch file.
 
 ### Tests
 

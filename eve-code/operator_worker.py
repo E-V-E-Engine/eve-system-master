@@ -3,8 +3,17 @@ import sys
 import asyncio
 import json
 
-# Tell sys.path to find eve-code modules
-sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "eve-code")))
+from pathlib import Path
+
+backend = Path(__file__).resolve().parents[1] / "backend"
+sys.path.insert(0, str(backend))
+from core.launch_config import WORKER_BACKEND, ensure_workers
+from dotenv import load_dotenv
+
+load_dotenv(backend / ".env")
+os.environ.setdefault("EVE_RECEIPT_DIR", str(backend / ".receipts"))
+ensure_workers([("Operator", "workers/worker_base.py")])
+sys.path.insert(0, str(WORKER_BACKEND / "workers"))
 
 from worker_base import BaseWorker
 from agent import local_client, TOOLS, _execute_tool, SYSTEM_PROMPT

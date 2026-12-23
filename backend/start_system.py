@@ -12,7 +12,7 @@ import socket
 import requests
 from pathlib import Path
 from dotenv import load_dotenv
-from core.launch_config import launch_targets
+from core.launch_config import WORKER_BACKEND, ensure_workers, launch_targets
 
 # Force UTF-8 output so emoji in print() don't crash on Windows CP1252 consoles
 if hasattr(sys.stdout, 'reconfigure'):
@@ -106,7 +106,8 @@ master_port = int(os.getenv("MASTER_PORT", 8001))
 
 try:
     MASTERS, workers = launch_targets(ENV, master_port)
-except ValueError as exc:
+    ensure_workers(workers)
+except (ValueError, RuntimeError) as exc:
     sys.exit(str(exc))
 
 print(f"\n📡 Master address: http://{master_host}:{master_port}")
@@ -226,11 +227,14 @@ time.sleep(3)
 # ─────────────────────────────────────────────────────────────
 print("\n2 Starting Workers...")
 
+# Keep receipts at the original location across upgrades and submodule changes.
+worker_env = ENV.copy()
+worker_env.setdefault("EVE_RECEIPT_DIR", str(ROOT_DIR / ".receipts"))
 worker_processes = []
 
 for name, rel in workers:
 
-    script = ROOT_DIR / rel
+    script = WORKER_BACKEND / rel
 
     if not script.exists():
         print(f"  Missing worker script: {script}")
@@ -240,8 +244,8 @@ for name, rel in workers:
 
     p = subprocess.Popen(
         [sys.executable, str(script)],
-        cwd=str(ROOT_DIR / "workers"),   # CWD = workers/ so local imports resolve
-        env=ENV,
+        cwd=str(script.parent),   # CWD = workers/ so local imports resolve
+        env=worker_env,
         **make_popen_kwargs(),
     )
 
@@ -265,11 +269,11 @@ def worker_watcher():
             p = w["process"]
             if p.poll() is not None:
                 print(f"\n⚠️  {w['name']} died (exit code {p.returncode}). Restarting...")
-                script = ROOT_DIR / w["rel"]
+                script = WORKER_BACKEND / w["rel"]
                 new_p = subprocess.Popen(
                     [sys.executable, str(script)],
-                    cwd=str(ROOT_DIR / "workers"),
-                    env=ENV,
+                    cwd=str(script.parent),
+                    env=worker_env,
                     **make_popen_kwargs(),
                 )
                 threading.Thread(

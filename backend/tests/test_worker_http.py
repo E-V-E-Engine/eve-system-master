@@ -47,7 +47,7 @@ class WorkerHttpTests(unittest.IsolatedAsyncioTestCase):
     async def start_worker(self):
         env = {**os.environ, "INTERNAL_API_KEY": "eve-loopback-test-key", "PYTHONDONTWRITEBYTECODE": "1"}
         process = await asyncio.create_subprocess_exec(
-            sys.executable, "-B", "-c", SERVER, cwd=BACKEND / "workers", env=env,
+            sys.executable, "-B", "-c", SERVER, cwd=BACKEND.parent / "runtime" / "worker" / "backend" / "workers", env=env,
             stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         )
 

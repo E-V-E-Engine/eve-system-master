@@ -17,7 +17,7 @@ BACKEND = Path(__file__).resolve().parents[1]
 
 def serve(role, port):
     import uvicorn
-    sys.path[:0] = [str(BACKEND / "master_controller"), str(BACKEND / "workers"), str(BACKEND)]
+    sys.path[:0] = [str(BACKEND / "master_controller"), str(BACKEND.parent / "runtime" / "worker" / "backend" / "workers"), str(BACKEND)]
     if role == "api":
         from fastapi import FastAPI, Header
         from api.routers import tasks
