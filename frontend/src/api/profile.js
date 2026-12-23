@@ -1,5 +1,5 @@
 // api/profile.js
-import { apiFetch } from "./client";
+import { API_BASE, apiFetch } from "./client";
 
 export const getProfile = () => apiFetch("/api/profile");
 
@@ -10,11 +10,6 @@ export const updateProfile = (data) =>
   });
 
 export const uploadAvatar = async (file) => {
-  const configuredUrl = import.meta.env.VITE_API_URL;
-  const API_BASE = (typeof window !== "undefined" && window.location.origin) 
-    ? window.location.origin 
-    : (configuredUrl || "http://parvathy.local");
-
   const formData = new FormData();
   formData.append("file", file);
 
@@ -22,6 +17,7 @@ export const uploadAvatar = async (file) => {
     method: "POST",
     credentials: "include",
     body: formData,
+    // No Content-Type header — browser sets it with boundary for multipart
   });
 
   if (!res.ok) {
@@ -35,6 +31,3 @@ export const uploadAvatar = async (file) => {
 
   return res.json();
 };
-
-export const deleteAvatar = () =>
-  apiFetch("/api/profile/avatar", { method: "DELETE" });

@@ -21,21 +21,14 @@ if os.path.exists(local_env):
 else:
     load_dotenv(backend_env)
 
-import ollama
-from ollama import Client as _OllamaClient
+from ollama import Client
 
-def get_ollama_client(use_cloud=False):
-    if not use_cloud:
-        return ollama  # Use default local module for chat/deep
-        
-    api_key = os.getenv("OLLAMA_API_KEY")
-    timeout_sec = 600.0  # Allow up to 10 minutes for massive files in 128K context window
-    if api_key:
-        try:
-            return _OllamaClient(timeout=timeout_sec, headers={"Authorization": f"Bearer {api_key}"})
-        except TypeError:
-            return _OllamaClient(timeout=timeout_sec)
-    return _OllamaClient(timeout=timeout_sec)
+
+def local_client(model):
+    # Only allow models already installed on the local daemon.
+    if "cloud" in model.lower():
+        raise ValueError("Choose a locally installed model")
+    return Client(host="http://127.0.0.1:11434", timeout=600, trust_env=False)
 
 
 from tools import read_file, list_dir, write_file, run_command, fetch_url, search_web
@@ -204,17 +197,13 @@ def _unload_model(model: str, client):
 
 
 # ── Main REPL ─────────────────────────────────────────────────────────────────
-def start_repl(model: str, ctx: int = 4096, use_cloud: bool = False, mode: str = "chat"):
-    client = get_ollama_client(use_cloud)
+def start_repl(model: str, ctx: int = 4096, mode: str = "chat"):
+    client = local_client(model)
     system_prompt = SYSTEM_PROMPT.format(cwd=os.getcwd())
     messages = [{"role": "system", "content": system_prompt}]
 
     # Define mode-specific visual identity
-    if mode == "cloud":
-        accent = "#D200FF"
-        spinner = f"[bold {accent}]☁️ Synthesizing...[/]"
-        role_label = f"\n[bold {accent}]☁️  E.V.E. Cloud[/]"
-    elif mode == "deep":
+    if mode == "deep":
         accent = "#00B4D8"
         spinner = f"[bold {accent}]⚡ Deep Processing...[/]"
         role_label = f"\n[bold {accent}]⚡ E.V.E. Overdrive[/]"
@@ -367,13 +356,11 @@ def start_repl(model: str, ctx: int = 4096, use_cloud: bool = False, mode: str =
     console.print("[bold cyan]Goodbye![/bold cyan]")
 
 
-def run_single_prompt(prompt: str, model: str, use_cloud: bool = False, mode: str = "chat"):
+def run_single_prompt(prompt: str, model: str, mode: str = "chat"):
     """Run a single one-shot prompt without a loop."""
-    client = get_ollama_client(use_cloud)
+    client = local_client(model)
     
-    if mode == "cloud":
-        accent, label = ("#D200FF", "☁️  Cloud")
-    elif mode == "deep":
+    if mode == "deep":
         accent, label = ("#00B4D8", "⚡ Overdrive")
     else:
         accent, label = ("#C77DFF", "✦ Chat")

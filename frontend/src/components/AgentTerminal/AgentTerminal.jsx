@@ -1,4 +1,5 @@
-import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
+import { API_BASE } from "../../api/client";
+﻿import React, { useEffect, useRef, useState, useCallback, useMemo } from "react";
 import {
   Activity,
   Wifi,
@@ -150,15 +151,13 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
     if (n.includes("CODING")) return "coding";
     if (n.includes("DOCUMENTATION") || n.includes("DOC")) return "documentation";
     if (n.includes("ANALYSIS")) return "analysis";
-    if (n.includes("OPERATOR")) return "operator";
     if (n.includes("MISC") || n.includes("SYSTEM")) return "misc";
     return "all"; // show all logs if no specific agent
   }, [agentName]);
 
   const fetchWorkerStatus = useCallback(async () => {
     try {
-      const API_BASE = import.meta.env.VITE_API_URL || "";
-      const res = await fetch(`${API_BASE}/api/logs/worker-status`);
+      const res = await fetch(`${API_BASE}/api/logs/worker-status`, { credentials: "include" });
       if (res.ok) {
         const data = await res.json();
         setWorkerStatus(data);
@@ -173,9 +172,8 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
     setSseStatus("connecting");
     setLogs([]);
 
-    const API_BASE = import.meta.env.VITE_API_URL || "";
     const url = `${API_BASE}/api/logs/stream?agent=${encodeURIComponent(agentTag)}&limit=500`;
-    const source = new EventSource(url);
+    const source = new EventSource(url, { withCredentials: true });
 
     source.onopen = () => setSseStatus("connected");
     source.onerror = () => setSseStatus("error");
@@ -252,13 +250,14 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
     agentName?.toLowerCase().includes((a.specialization || a.name || "").toLowerCase())
   );
 
-  const state = thisAgent 
-    ? (thisAgent.status === "active" || thisAgent.status === "busy" ? "EXECUTING" : thisAgent.status === "offline" ? "OFFLINE" : "IDLE")
-    : "OFFLINE";
+  const state =
+    thisAgent?.status === "active" || thisAgent?.status === "busy"
+      ? "EXECUTING"
+      : "IDLE";
 
-  const health = thisAgent
-    ? (thisAgent.status === "active" || thisAgent.status === "idle" ? "HEALTHY" : thisAgent.status.toUpperCase())
-    : "UNKNOWN";
+  const health = thisAgent?.status === "active" || thisAgent?.status === "idle"
+    ? "HEALTHY"
+    : thisAgent?.status ? thisAgent.status.toUpperCase() : "HEALTHY";
 
   const connected = workerStatus.reachable !== false;
   const queueStats = workerStatus.queue || {};
@@ -344,7 +343,62 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
         </div>
       </div>
 
-      {/* Live Worker Activity Strip Removed */}
+      {/* Live Worker Activity Strip */}
+      {displayAgents.length > 0 && (
+        <div className="mb-6 border border-white/10 rounded bg-[#0f1623] p-4">
+          <div className="text-xs text-slate-400 mb-3 tracking-widest">[LIVE WORKER ACTIVITY]</div>
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+            {displayAgents.map((agent) => {
+              const agentStatus = agent.status || "idle";
+              const spec = agent.specialization || agent.name || "unknown";
+              const cpu = typeof agent.cpu === "number" ? agent.cpu : 0;
+              const mem = typeof agent.memory === "number" ? agent.memory : 0;
+              const agentKey = spec.toLowerCase();
+              const lastActivity = [...logs].reverse().find(
+                (l) => l.toLowerCase().includes(agentKey) || l.toLowerCase().includes(`worker-${agentKey}`)
+              );
+
+              return (
+                <div key={agent.id || spec} className="bg-[#0b1220] border border-white/10 rounded p-3 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <span className={`w-2 h-2 rounded-full flex-shrink-0 ${statusDot(agentStatus)}`} />
+                    <span className="text-cyan-300 font-bold text-xs uppercase tracking-wide truncate">
+                      {agent.name || `Worker-${spec}`}
+                    </span>
+                    <span className={`ml-auto text-xs font-mono ${statusColor(agentStatus)}`}>
+                      {agentStatus.toUpperCase()}
+                    </span>
+                  </div>
+                  <div className="text-xs text-slate-500">
+                    Spec: <span className="text-slate-300">{spec}</span>
+                  </div>
+                  <div className="space-y-1">
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-500 w-7">CPU</span>
+                      <div className="flex-1 h-1 bg-[#1a2540] rounded">
+                        <div className="h-1 bg-red-500 rounded" style={{ width: `${Math.min(cpu, 100)}%` }} />
+                      </div>
+                      <span className="text-red-400 w-12 text-right">{cpu.toFixed(1)}%</span>
+                    </div>
+                    <div className="flex items-center gap-2 text-xs">
+                      <span className="text-slate-500 w-7">RAM</span>
+                      <div className="flex-1 h-1 bg-[#1a2540] rounded">
+                        <div className="h-1 bg-cyan-500 rounded" style={{ width: `${Math.min(mem, 100)}%` }} />
+                      </div>
+                      <span className="text-cyan-400 w-12 text-right">{mem.toFixed(1)}%</span>
+                    </div>
+                  </div>
+                  {lastActivity && (
+                    <div className="text-xs text-slate-500 truncate border-t border-white/5 pt-1" title={lastActivity}>
+                      ↳ {lastActivity.slice(0, 65)}{lastActivity.length > 65 ? "…" : ""}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
 
       {/* Main Layout */}
       <div className="grid grid-cols-4 gap-6">
@@ -354,7 +408,7 @@ const AgentTerminal = ({ agentName, nodeId, showTaskExecution = true }) => {
           <div
             ref={terminalRef}
             onScroll={handleTerminalScroll}
-            className="bg-[#0f1623] border border-white/10 rounded p-4 h-[600px] overflow-y-auto terminal-scroll font-mono text-xs leading-relaxed"
+            className="bg-[#0f1623] border border-white/10 rounded p-4 h-[510px] overflow-y-auto terminal-scroll font-mono text-xs leading-relaxed"
           >
             {logs.length === 0 ? (
               <div className="text-slate-500">

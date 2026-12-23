@@ -1,5 +1,3 @@
-version: '3.8'
-
 services:
   eve-master:
     build:
@@ -7,7 +5,7 @@ services:
       dockerfile: ./backend/Dockerfile
     container_name: eve-master-controller
     ports:
-      - "8001:8001"   # Workers on host machine register/heartbeat here directly
+      - "${EVE_BIND_ADDRESS:-127.0.0.1}:8001:8001"
     volumes:
       # Mount the backend directory so you don't need to rebuild image on every code change
       - ./backend:/app/backend
@@ -16,7 +14,10 @@ services:
     env_file:
       - ./backend/.env
     environment:
-      - OLLAMA_HOST=http://host.docker.internal:11434
+      - EVE_ROLE=${EVE_ROLE:-all}
+      - SECRET_KEY=${SECRET_KEY:?Set SECRET_KEY and use --env-file backend/.env}
+      - INTERNAL_API_KEY=${INTERNAL_API_KEY:?Set INTERNAL_API_KEY}
+      - GROQ_API_KEY=${GROQ_API_KEY:?Set GROQ_API_KEY}
       - TZ=Asia/Kolkata
     # Only restart on crashes. This allows the frontend Kill Switch to shut down the container cleanly.
     restart: on-failure
@@ -30,13 +31,13 @@ services:
     image: nginx:latest
     container_name: eve-security-shield
     ports:
-      - "80:80"       # Opens the standard secure web port (HTTP -> HTTPS proxying target)
+      - "${EVE_BIND_ADDRESS:-127.0.0.1}:80:80"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
     environment:
       - TZ=Asia/Kolkata
     depends_on:
-      - eve-master    # Nginx will patiently wait until your E.V.E. master is healthy before opening the front door
+      - eve-master
     restart: on-failure
 
   # =========================================================
@@ -46,11 +47,13 @@ services:
     image: prom/prometheus:latest
     container_name: eve-prometheus
     volumes:
-      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    secrets:
+      - eve_metrics_key
     environment:
       - TZ=Asia/Kolkata
     ports:
-      - "9090:9090"
+      - "127.0.0.1:9090:9090"
     restart: on-failure
 
   grafana:
@@ -59,11 +62,15 @@ services:
     volumes:
       - ./grafana/provisioning:/etc/grafana/provisioning
     environment:
-      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_SECURITY_ADMIN_PASSWORD=${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD before starting Compose}
       - GF_SECURITY_ADMIN_USER=admin
       - TZ=Asia/Kolkata
     ports:
-      - "3001:3000"
+      - "127.0.0.1:3001:3000"
     depends_on:
       - prometheus
     restart: on-failure
+
+secrets:
+  eve_metrics_key:
+    environment: INTERNAL_API_KEY

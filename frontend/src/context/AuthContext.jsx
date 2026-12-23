@@ -1,7 +1,7 @@
 // context/AuthContext.jsx
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { getMe, logout } from "../api/auth";
-import { getProfile, updateProfile, uploadAvatar, deleteAvatar } from "../api/profile";
+import { getProfile, updateProfile, uploadAvatar } from "../api/profile";
 
 const AuthContext = createContext(null);
 
@@ -69,12 +69,6 @@ export function AuthProvider({ children }) {
     return result;
   }, []);
 
-  const removeAvatar = useCallback(async () => {
-    const result = await deleteAvatar();
-    setProfile((prev) => ({ ...prev, pfp_url: null }));
-    return result;
-  }, []);
-
   return (
     <AuthContext.Provider
       value={{
@@ -88,7 +82,6 @@ export function AuthProvider({ children }) {
         fetchProfile,
         saveProfile,
         saveAvatar,
-        removeAvatar,
       }}
     >
       {children}

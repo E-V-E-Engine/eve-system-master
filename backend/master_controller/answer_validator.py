@@ -7,14 +7,14 @@ FIXED:
 - Import path corrected from 'backend.core.config' to 'core.config'
 - get_validation_stats() now returns 'avg_quality' key (was 'avg_quality_score')
   to match what master_controller's /diagnostics endpoint expects
-- Ollama (kimi-k2.5:cloud) added as tier-1 validator (primary brain parity)
 """
 
 from groq import Groq
+from openai import OpenAI
 import json
 from typing import Dict, Optional
 
-from core.config import GROQ_API_KEY, GROQ_API_KEY_2
+from core.config import GROQ_API_KEY, GROQ_API_KEY_2, CEREBRAS_API_KEY
 
 
 class AnswerValidator:
@@ -27,8 +27,21 @@ class AnswerValidator:
         self.client = Groq(api_key=groq_api_key) if groq_api_key else None
         self.validation_history = []  # Track validations for learning
 
-        # Backup Groq Key2 — activated on 429
+        # Backup Groq Key2 — activated on 429 before Cerebras
         self.backup_client = Groq(api_key=GROQ_API_KEY_2) if GROQ_API_KEY_2 else None
+
+        # Cerebras fallback client (OpenAI-compatible)
+        self.cerebras_client = None
+        self.cerebras_model = "llama3.1-8b"
+        if CEREBRAS_API_KEY:
+            try:
+                self.cerebras_client = OpenAI(
+                    api_key=CEREBRAS_API_KEY,
+                    base_url="https://api.cerebras.ai/v1",
+                )
+            except Exception:
+                pass
+
     # =========================================================================
     # MAIN VALIDATION ENTRY POINT
     # =========================================================================
@@ -67,42 +80,53 @@ class AnswerValidator:
                 "issues": "None"
             }
 
-        # ── Tier 1: Groq Key1 ─────────────────────────────────────────────────
-        if self.client:
-            try:
-                result = self.client.chat.completions.create(
-                    model="llama-3.3-70b-versatile",
-                    messages=[{"role": "user", "content": prompt}],
-                    max_tokens=150,
-                    temperature=0.1,
-                    response_format={"type": "json_object"}
-                )
-                print("   🟡 Validator: Groq Key1")
-                return self._parse_validation(result.choices[0].message.content, worker_name)
+        try:
+            result = self.client.chat.completions.create(
+                model="llama-3.3-70b-versatile",
+                messages=[{"role": "user", "content": prompt}],
+                max_tokens=150,
+                temperature=0.1,
+                response_format={"type": "json_object"}
+            )
+            return self._parse_validation(result.choices[0].message.content, worker_name)
 
-            except Exception as groq_err:
-                err_str = str(groq_err)
-                print(f"⚠️  Validator Groq error: {err_str[:100]}")
+        except Exception as groq_err:
+            err_str = str(groq_err)
+            print(f"⚠️  Validation error: {err_str[:100]}")
 
-                # ── Tier 3: Backup Groq Key2 ──────────────────────────────────
-                is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
-                if is_rate_limit and self.backup_client:
-                    try:
-                        print("   🔄 Validator switching to backup Groq key (Key2)...")
-                        result = self.backup_client.chat.completions.create(
-                            model="llama-3.3-70b-versatile",
-                            messages=[{"role": "user", "content": prompt}],
-                            max_tokens=150,
-                            temperature=0.1,
-                            response_format={"type": "json_object"}
-                        )
-                        print("   🔴 Validator: Groq Key2 [rate-limit fallback]")
-                        return self._parse_validation(result.choices[0].message.content, worker_name)
-                    except Exception as k2_err:
-                        print(f"   ⚠️  Backup key (Key2) validation failed: {str(k2_err)[:100]}")
+            # Tier 2: Backup Groq Key2
+            is_rate_limit = "429" in err_str or "rate_limit" in err_str.lower()
+            if is_rate_limit and self.backup_client:
+                try:
+                    print("   🔄 Validator switching to backup Groq key (Key2)...")
+                    result = self.backup_client.chat.completions.create(
+                        model="llama-3.3-70b-versatile",
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=150,
+                        temperature=0.1,
+                        response_format={"type": "json_object"}
+                    )
+                    print("   ✅ Backup Groq key (Key2) validation succeeded")
+                    return self._parse_validation(result.choices[0].message.content, worker_name)
+                except Exception as k2_err:
+                    print(f"   ⚠️  Backup key (Key2) validation failed: {str(k2_err)[:100]}")
 
-        # Final fallback — all LLM validators exhausted, assume pass to prevent retry loops
-        return self._basic_validation(response)
+            # Tier 3: Cerebras fallback
+            if self.cerebras_client:
+                try:
+                    print("   🔄 Validator using Cerebras fallback...")
+                    c_result = self.cerebras_client.chat.completions.create(
+                        model=self.cerebras_model,
+                        messages=[{"role": "user", "content": prompt}],
+                        max_tokens=150,
+                        temperature=0.1,
+                    )
+                    return self._parse_validation(c_result.choices[0].message.content, worker_name)
+                except Exception as c_err:
+                    print(f"   ⚠️  Cerebras validator failed: {c_err}")
+
+            # Final fallback — all LLM validators exhausted, assume pass to prevent retry loops
+            return self._basic_validation(response)
 
     # =========================================================================
     # PROMPT BUILDING
@@ -139,8 +163,8 @@ EVALUATE:
    - 0-2:  Failed — wrong, useless, or an error message
 
 3. Should RETRY?
-   - YES if: quality < 6, or critical error detected
-   - NO  if: quality >= 6, even if partial or incomplete
+   - YES if: quality < 5, or critical error detected
+   - NO  if: quality >= 5, even if partial or incomplete
 
 4. Confidence (0.0-1.0): How certain are you in this evaluation?
 
@@ -179,12 +203,6 @@ Respond ONLY with valid JSON:
         validation["quality_score"] = max(0, min(10, int(validation["quality_score"])))
         validation["confidence"]    = max(0.0, min(1.0, float(validation["confidence"])))
         validation["issues"]        = validation.get("reasoning", "No issues")
-
-        # Enforce threshold: >= 6 is accepted strictly
-        if validation["quality_score"] >= 6:
-            validation["should_retry"] = False
-        elif validation["quality_score"] < 6:
-            validation["should_retry"] = True
 
         self.validation_history.append({
             "worker":   worker_name,
