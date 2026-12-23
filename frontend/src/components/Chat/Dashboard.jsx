@@ -1,9 +1,8 @@
+import { API_BASE } from "../../api/client";
 import React from "react";
 import { Link } from "react-router-dom";
 import { useRef, useEffect, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
 import "./Dashboard.css";
 import {
   Send,
@@ -21,9 +20,6 @@ import {
   ChevronDown,
   RefreshCw,
   Download,
-  Zap,
-  SquareTerminal,
-  ArrowDown,
 } from "lucide-react";
 import { Button } from "../ui/Button";
 import { ScrollArea } from "../ui/Scroll-area";
@@ -44,28 +40,7 @@ import {
 } from "../ui/Sheet";
 
 import { useAuth } from "../../context/AuthContext";
-import { useChat, formatConversationDate } from "../../context/ChatContext";
-
-const loadingPhrases = [
-  "Analyzing request...",
-  "Routing to optimal worker...",
-  "Synthesizing context...",
-  "Generating response...",
-  "Finalizing output...",
-];
-
-function RotatingLoadingText() {
-  const [index, setIndex] = useState(0);
-
-  useEffect(() => {
-    const interval = setInterval(() => {
-      setIndex((prev) => (prev + 1) % loadingPhrases.length);
-    }, 2500);
-    return () => clearInterval(interval);
-  }, []);
-
-  return <span className="thinking-text-small">{loadingPhrases[index]}</span>;
-}
+import { useChat } from "../../context/ChatContext";
 
 const welcomeMessages = [
   "Ready to orchestrate intelligence?",
@@ -80,6 +55,7 @@ const welcomeMessages = [
   "Your orchestration engine is ready",
 ];
 
+// Greetings used when we know the user's name
 const namedGreetings = [
   (name) => `Welcome back, ${name}.`,
   (name) => `Good to see you again, ${name}.`,
@@ -90,6 +66,7 @@ const namedGreetings = [
   (name) => `What can I help you with today, ${name}?`,
 ];
 
+// Greetings used when the profile has no name set
 const anonymousGreetings = [
   "Welcome back! Ready to orchestrate intelligence?",
   "Good to see you. What task can I distribute today?",
@@ -134,74 +111,25 @@ const quickActions = [
   },
 ];
 
-// ─── Copy Button ─────────────────────────────────────────────────────────────
-// Defined first so it can be safely used inside markdownComponents below.
 function CopyButton({ text, className = "" }) {
   const [copied, setCopied] = useState(false);
-
   const handleCopy = async () => {
     try {
-      // Primary: Clipboard API (requires HTTPS / localhost)
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        // Fallback: execCommand (works on HTTP and older browsers)
-        const el = document.createElement("textarea");
-        el.value = text;
-        el.style.cssText = "position:fixed;top:-9999px;left:-9999px;opacity:0";
-        document.body.appendChild(el);
-        el.focus();
-        el.select();
-        document.execCommand("copy");
-        document.body.removeChild(el);
-      }
+      await navigator.clipboard.writeText(text);
       setCopied(true);
-      setTimeout(() => setCopied(false), 1500);
-    } catch (err) {
-      console.error("Copy failed:", err);
-    }
+      setTimeout(() => setCopied(false), 2000);
+    } catch (_) { }
   };
-
   return (
     <button
       className={`copy-btn ${className}`}
       onClick={handleCopy}
-      title={copied ? "Copied!" : "Copy"}
-      type="button"
+      title="Copy"
     >
       {copied ? <Check size={13} /> : <Copy size={13} />}
     </button>
   );
 }
-
-// ─── Markdown Components ──────────────────────────────────────────────────────
-// Defined AFTER CopyButton so the reference is valid at module parse time.
-const markdownComponents = {
-  code({ node, inline, className, children, ...props }) {
-    const match = /language-(\w+)/.exec(className || "");
-    const isBlock = !inline && match;
-    if (isBlock) {
-      return (
-        <div className="code-block-wrapper">
-          <div className="code-block-header">
-            <span className="code-lang">{match[1]}</span>
-            <CopyButton text={String(children).replace(/\n$/, "")} />
-          </div>
-          <pre className={className}>
-            <code className={className} {...props}>
-              {children}
-            </code>
-          </pre>
-        </div>
-      );
-    }
-    return (
-      <code className={className} {...props}>
-        {children}
-      </code>
-    );
-  },
-};
 
 function FeedbackModal({ onClose, messageContent, conversationId }) {
   const [rating, setRating] = useState(0);
@@ -219,7 +147,6 @@ function FeedbackModal({ onClose, messageContent, conversationId }) {
     setSending(true);
     setError("");
     try {
-      const API_BASE = import.meta.env.VITE_API_URL || "";
       const res = await fetch(`${API_BASE}/api/feedback/send`, {
         method: "POST",
         credentials: "include",
@@ -313,14 +240,60 @@ function FeedbackModal({ onClose, messageContent, conversationId }) {
 }
 
 function MarkdownContent({ content }) {
+  const parts = [];
+  let lastIndex = 0;
+  const codeBlockRegex = /```([\w]*)\n?([\s\S]*?)```/g;
+  let match;
+  while ((match = codeBlockRegex.exec(content)) !== null) {
+    if (match.index > lastIndex)
+      parts.push({
+        type: "text",
+        content: content.slice(lastIndex, match.index),
+      });
+    parts.push({ type: "code", lang: match[1], content: match[2] });
+    lastIndex = match.index + match[0].length;
+  }
+  if (lastIndex < content.length)
+    parts.push({ type: "text", content: content.slice(lastIndex) });
+
+  const renderText = (text) => {
+    const html = text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/`([^`]+)`/g, "<code>$1</code>")
+      .replace(/\*\*([^*]+)\*\*/g, "<strong>$1</strong>")
+      .replace(/^#### (.+)$/gm, "<b>$1</b>")
+      .replace(/^### (.+)$/gm, "<h3>$1</h3>")
+      .replace(/^## (.+)$/gm, "<h2>$1</h2>")
+      .replace(/^# (.+)$/gm, "<h1>$1</h1>")
+      .replace(/\n/g, "<br/>");
+    return (
+      <div
+        className="message-markdown"
+        dangerouslySetInnerHTML={{ __html: html }}
+      />
+    );
+  };
+
+  if (parts.length === 0) return renderText(content);
   return (
-    <div className="message-markdown">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm]}
-        components={markdownComponents}
-      >
-        {content}
-      </ReactMarkdown>
+    <div>
+      {parts.map((part, i) =>
+        part.type === "code" ? (
+          <div key={i} className="code-block-wrapper">
+            <div className="code-block-header">
+              <span className="code-lang">{part.lang || "code"}</span>
+              <CopyButton text={part.content} />
+            </div>
+            <pre>
+              <code>{part.content}</code>
+            </pre>
+          </div>
+        ) : (
+          <div key={i}>{renderText(part.content)}</div>
+        ),
+      )}
     </div>
   );
 }
@@ -348,60 +321,33 @@ function downloadFile(fileData) {
 function resolveAvatarUrl(url) {
   if (!url) return null;
   if (url.startsWith("http")) return url;
-  if (url.startsWith("data:")) return url;
-  const API_BASE = import.meta.env.VITE_API_URL || "";
   return `${API_BASE}${url}`;
-}
-
-function formatDividerDate(isoString) {
-  if (!isoString) return "";
-  const msgDate = new Date(isoString);
-  const today = new Date();
-  const yesterday = new Date();
-  yesterday.setDate(today.getDate() - 1);
-
-  if (msgDate.toDateString() === today.toDateString()) {
-    return "Today";
-  } else if (msgDate.toDateString() === yesterday.toDateString()) {
-    return "Yesterday";
-  } else {
-    return msgDate.toLocaleDateString("en-US", { month: "short", day: "numeric", year: msgDate.getFullYear() !== today.getFullYear() ? "numeric" : undefined });
-  }
 }
 
 function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
   const isUser = message.type === "user";
   const isError = message.type === "error";
-  let content = message.content ?? "";
-
-  if (
-    isError &&
-    (content.includes("429") ||
-      content.toLowerCase().includes("rate limit") ||
-      content.toLowerCase().includes("error with all ai providers") ||
-      content.toLowerCase().includes("insufficient_quota"))
-  ) {
-    content =
-      "### 🛑 Daily Limit Reached\nYou have reached your daily conversational limit. \nYour quota will automatically reset tonight at **12:00 AM**.\n\nPlease try again tomorrow! 🌙";
-  }
-
+  const content = message.content ?? "";
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  // Detect actual image responses — only:
+  // 1. Markdown image syntax  ![alt](url)
+  // 2. Pollinations.ai URL that is the primary/only content (not buried in text)
+  // 3. data:image base64 URIs
+  // This avoids treating text reports that mention https:// links as image messages.
   const urlMatch =
     content.match(/!\[.*?\]\((data:image\/[^)]+)\)/) ||
     content.match(/!\[.*?\]\((https?:\/\/[^\s)]+)\)/) ||
     (content.includes("pollinations.ai") &&
-      content
-        .slice(0, 200)
-        .match(/(https?:\/\/[^\s]+pollinations[^\s]*)/));
-  const imageUrl = urlMatch ? urlMatch[1] ?? urlMatch[0] : null;
+      // Only match if the URL appears within the first 200 chars (i.e. it IS the response, not a citation)
+      content.slice(0, 200).match(/(https?:\/\/[^\s]+pollinations[^\s]*)/));
+  const imageUrl = urlMatch ? (urlMatch[1] ?? urlMatch[0]) : null;
 
   return (
     <>
       <div
-        className={`message ${isUser ? "user-message" : isError ? "error-message" : "ai-message"
-          }`}
+        className={`message ${isUser ? "user-message" : isError ? "error-message" : "ai-message"}`}
       >
         <div className="message-content">
           {!isUser && (
@@ -410,11 +356,8 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
             </div>
           )}
           <div className="message-bubble-wrapper">
-            <div
-              className={`message-bubble ${imageUrl ? "message-bubble--image-only" : ""
-                }`}
-            >
-              {/* Generated image */}
+            <div className={`message-bubble ${imageUrl ? 'message-bubble--image-only' : ''}`}>
+              {/* Display Image if generated */}
               {!isUser && imageUrl && (
                 <div style={{ marginBottom: message.file ? "12px" : "0" }}>
                   <p className="image-label">Generated image:</p>
@@ -432,98 +375,25 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
                 </div>
               )}
 
-              {isUser ? (
-                <>
-                  {message.is_urgent && (
-                    <div className="urgent-badge">
-                      <Zap size={10} fill="currentColor" /> Urgent
-                    </div>
-                  )}
-                  {message.target_worker && (
-                    <div className="operator-badge">
-                      <SquareTerminal size={10} /> EVE-CODE
-                    </div>
-                  )}
-                  {content && <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>{content}</p>}
-                  {message.files && message.files.length > 0 && (
-                    <div className="user-files-grid">
-                      {message.files.map((f, i) => {
-                        const ext = f.name.split('.').pop().toLowerCase();
-                        const isCode = ['py','js','ts','jsx','tsx','java','c','cpp','cs','go','rb','php','sh','json','yaml','yml','xml','html','css'].includes(ext);
-                        const isPdf = ext === 'pdf';
-                        const isImg = ['png','jpg','jpeg','gif','webp','svg'].includes(ext);
-                        const accent = isPdf ? '#f87171' : isImg ? '#34d399' : isCode ? '#60a5fa' : '#a78bfa';
-                        return (
-                          <div key={i} className="user-file-card" style={{ borderColor: `${accent}40`, background: `${accent}0d` }}>
-                            <div className="user-file-icon" style={{ color: accent }}>
-                              <FileIcon size={18} />
-                            </div>
-                            <div className="user-file-info">
-                              <span className="user-file-name" title={f.name}>{f.name}</span>
-                              <span className="user-file-meta">{ext.toUpperCase()} · {(f.size / 1024).toFixed(1)} KB</span>
-                            </div>
-                          </div>
-                        );
-                      })}
-                    </div>
-                  )}
-                </>
-              ) : (
-                <>
-                  {message.ai_provider && (
-                    <div
-                      className={`ai-provider-badge provider-${message.ai_provider}`}
-                      style={{
-                        display: "inline-block",
-                        fontSize: "0.75rem",
-                        padding: "2px 8px",
-                        borderRadius: "12px",
-                        marginBottom: "8px",
-                        fontWeight: "500",
-                        ...(message.ai_provider === "operator"
-                          ? {
-                            backgroundColor: "rgba(255, 20, 165, 0.15)",
-                            color: "#ff14a5",
-                            border: "1px solid rgba(255, 20, 165, 0.4)",
-                            boxShadow: "0 0 10px rgba(255, 20, 165, 0.2)",
-                          }
-                          : message.ai_provider === "ollama"
-                          ? {
-                            backgroundColor: "rgba(147, 51, 234, 0.15)",
-                            color: "#d8b4fe",
-                            border: "1px solid rgba(147, 51, 234, 0.3)",
-                          }
-                          : message.ai_provider === "groq"
-                            ? {
-                              backgroundColor: "rgba(34, 197, 94, 0.15)",
-                              color: "#86efac",
-                              border: "1px solid rgba(34, 197, 94, 0.3)",
-                            }
-                            : {
-                              backgroundColor: "rgba(239, 68, 68, 0.15)",
-                              color: "#fca5a5",
-                              border: "1px solid rgba(239, 68, 68, 0.3)",
-                            }),
-                      }}
-                    >
-                      {message.ai_provider === "operator"
-                        ? "⚡ E.V.E. Operator-Alpha"
-                        : message.ai_provider === "ollama"
-                        ? "⚡ Kimi K2.5 (Ollama)"
-                        : message.ai_provider === "groq"
-                          ? "🟢 Groq llama-3.3-70b"
-                          : "🔴 Groq Backup"}
-                    </div>
-                  )}
-                  {!imageUrl && <MarkdownContent content={content} />}
-                </>
-              )}
-
-              {/* Download card */}
-              {message.file && (
+              {/* Display File Generation Text if present — hide ALL markdown when file attached */}
+              {!isUser && message.file ? (
+                <div style={{ padding: "8px 0" }}>
+                  <strong style={{ display: "block", marginBottom: "4px" }}>📄 Document Ready!</strong>
+                  <span style={{ color: "var(--text-muted, #888)", fontSize: "0.9em" }}>
+                    Your document has been generated. Click the card below to download.
+                  </span>
+                </div>
+              ) : isUser ? (
+                <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>{content}</p>
+              ) : !imageUrl ? (
+                <MarkdownContent content={content} />
+              ) : null}
+              {(message.files || (message.file ? [message.file] : [])).map((attachment, index) => (
                 <div
+                  key={index}
                   className="file-attachment-card"
-                  onClick={() => downloadFile(message.file)}
+                  onClick={() => downloadFile(attachment)}
+                  onKeyDown={e => { if (e.key === "Enter") downloadFile(attachment); }}
                   role="button"
                   tabIndex={0}
                 >
@@ -531,64 +401,49 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
                     <FileIcon style={{ width: 22, height: 22 }} />
                   </div>
                   <div className="file-attachment-info">
-                    <span className="file-attachment-name">
-                      {message.file.filename}
-                    </span>
-                    <span className="file-attachment-sub">
-                      Click to download document
-                    </span>
+                    <span className="file-attachment-name">{attachment.filename}</span>
+                    <span className="file-attachment-sub">Click to download document</span>
                   </div>
                   <div className="file-attachment-action">
                     <DownloadIcon style={{ width: 18, height: 18 }} />
                   </div>
                 </div>
-              )}
-
+              ))}
               <span className="message-time">{message.timestamp}</span>
             </div>
-
-            {/* Action buttons row */}
             <div
-              className={`message-actions ${isUser ? "message-actions--user" : "message-actions--ai"
-                }`}
+              className={`message-actions ${isUser ? "message-actions--user" : "message-actions--ai"}`}
             >
               <CopyButton text={content} />
-
               {isUser && onRetry && (
                 <button
                   className="retry-trigger-btn"
                   onClick={() => onRetry(message)}
                   title="Retry this prompt"
-                  type="button"
                 >
                   <RefreshCw size={13} />
                 </button>
               )}
-
               {!isUser && !isError && (
                 <button
                   className="feedback-trigger-btn"
                   onClick={() => setFeedbackOpen(true)}
                   title="Give feedback"
-                  type="button"
                 >
                   <MessageSquareHeart size={13} />
                 </button>
               )}
-
               {isError && onRetry && (
                 <button
                   className="retry-trigger-btn"
                   onClick={() => onRetry()}
                   title="Retry request"
-                  type="button"
                 >
                   <RefreshCw size={13} />
                 </button>
               )}
             </div>
           </div>
-
           {isUser && (
             <div className="message-avatar user-avatar">
               {userAvatarUrl ? (
@@ -612,7 +467,6 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
           )}
         </div>
       </div>
-
       {feedbackOpen && (
         <FeedbackModal
           onClose={() => setFeedbackOpen(false)}
@@ -620,47 +474,30 @@ function MessageBubble({ message, conversationId, userAvatarUrl, onRetry }) {
           conversationId={conversationId}
         />
       )}
-
-      {isFullscreen &&
-        imageUrl &&
-        createPortal(
-          <div
-            className="image-modal-overlay"
-            onClick={() => setIsFullscreen(false)}
+      {isFullscreen && imageUrl && createPortal(
+        <div className="image-modal-overlay" onClick={() => setIsFullscreen(false)}>
+          <button
+            className="image-modal-download"
+            onClick={(e) => {
+              e.stopPropagation();
+              const a = document.createElement('a');
+              a.href = imageUrl;
+              a.download = `EVE_Generated_Image_${Date.now()}.png`;
+              document.body.appendChild(a);
+              a.click();
+              document.body.removeChild(a);
+            }}
+            title="Download Image"
           >
-            <button
-              className="image-modal-download"
-              onClick={(e) => {
-                e.stopPropagation();
-                const a = document.createElement("a");
-                a.href = imageUrl;
-                a.download = `EVE_Generated_Image_${Date.now()}.png`;
-                document.body.appendChild(a);
-                a.click();
-                document.body.removeChild(a);
-              }}
-              title="Download Image"
-              type="button"
-            >
-              <Download size={20} color="white" />
-            </button>
-            <button
-              className="image-modal-close"
-              onClick={() => setIsFullscreen(false)}
-              title="Close"
-              type="button"
-            >
-              <X size={24} color="white" />
-            </button>
-            <img
-              src={imageUrl}
-              alt="Enlarged generated"
-              className="image-modal-content"
-              onClick={(e) => e.stopPropagation()}
-            />
-          </div>,
-          document.body
-        )}
+            <Download size={20} color="white" />
+          </button>
+          <button className="image-modal-close" onClick={() => setIsFullscreen(false)} title="Close">
+            <X size={24} color="white" />
+          </button>
+          <img src={imageUrl} alt="Enlarged generated" className="image-modal-content" onClick={(e) => e.stopPropagation()} />
+        </div>,
+        document.body
+      )}
     </>
   );
 }
@@ -671,6 +508,9 @@ export default function Dashboard() {
   const {
     messages,
     isLoading,
+    progress,
+    stopping,
+    cancelTask,
     hasStartedChat,
     conversations,
     conversationId,
@@ -685,19 +525,12 @@ export default function Dashboard() {
 
   const [inputValue, setInputValue] = useState("");
   const [uploadedFiles, setUploadedFiles] = useState([]);
-  const [isUrgent, setIsUrgent] = useState(false);
-  const [activeOperator, setActiveOperator] = useState(null);
-  const [availableOperators, setAvailableOperators] = useState([]);
-  const [showOperatorMenu, setShowOperatorMenu] = useState(false);
-  const [workspaceFiles, setWorkspaceFiles] = useState([]); // files persisted in the DB workspace
-  const [workspaceExpanded, setWorkspaceExpanded] = useState(false);
-  const MAX_FILES = 20;
 
   const greetingIdxRef = useRef(
-    Math.floor(Math.random() * namedGreetings.length)
+    Math.floor(Math.random() * namedGreetings.length),
   );
   const anonIdxRef = useRef(
-    Math.floor(Math.random() * anonymousGreetings.length)
+    Math.floor(Math.random() * anonymousGreetings.length),
   );
 
   const welcomeGreeting = useMemo(() => {
@@ -707,12 +540,11 @@ export default function Dashboard() {
   }, [profile?.full_name]);
 
   const [currentWelcome] = useState(
-    () => welcomeMessages[Math.floor(Math.random() * welcomeMessages.length)]
+    () => welcomeMessages[Math.floor(Math.random() * welcomeMessages.length)],
   );
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [convLoading, setConvLoading] = useState(false);
-  const [showScrollButton, setShowScrollButton] = useState(false);
-  const [isAutoScroll, setIsAutoScroll] = useState(true);
+  const [showScrollBtn, setShowScrollBtn] = useState(false);
 
   const textareaRef = useRef(null);
   const fileInputRef = useRef(null);
@@ -722,33 +554,10 @@ export default function Dashboard() {
 
   const userAvatarUrl = resolveAvatarUrl(profile?.pfp_url);
 
+
   useEffect(() => {
     document.body.classList.add("dashboard-active");
     return () => document.body.classList.remove("dashboard-active");
-  }, []);
-
-  // Fetch active operators periodically
-  useEffect(() => {
-    let interval;
-    const fetchOperators = async () => {
-      try {
-        const API_BASE = import.meta.env.VITE_API_URL || "";
-        const res = await fetch(`${API_BASE}/api/logs/worker-status`);
-        if (res.ok) {
-          const data = await res.json();
-          const agents = data.db_agents || data.workers || [];
-          const ops = agents.filter(a => 
-               a.status !== "offline" && 
-               a.status !== "dead" && 
-               (a.specialization === "operator" || (a.name && a.name.toLowerCase().includes("operator")))
-          );
-          setAvailableOperators(ops);
-        }
-      } catch (e) { }
-    };
-    fetchOperators();
-    interval = setInterval(fetchOperators, 5000);
-    return () => clearInterval(interval);
   }, []);
 
   // Auto-resize textarea
@@ -756,104 +565,68 @@ export default function Dashboard() {
     const el = textareaRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 150) + "px";
+    el.style.height = el.scrollHeight + "px";
   }, [inputValue]);
 
-  const scrollToBottom = useCallback((behavior = "smooth") => {
+  // Scroll to bottom helper
+  const scrollToBottom = useCallback(() => {
     const el = scrollRef.current;
-    if (el) el.scrollTo({ top: el.scrollHeight, behavior });
+    if (el) el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
   }, []);
 
+  // Show/hide the scroll-to-bottom button based on scroll position
   useEffect(() => {
     if (!hasStartedChat) {
-      setShowScrollButton(false);
+      setShowScrollBtn(false);
       return;
     }
+
     const el = scrollRef.current;
     if (!el) return;
+
     const check = () => {
-      const isAtBottom =
-        el.scrollHeight - el.scrollTop - el.clientHeight < 100;
-      setIsAutoScroll(isAtBottom);
-      setShowScrollButton(!isAtBottom && messages.length > 0);
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      setShowScrollBtn(dist > 120);
     };
+
     check();
     el.addEventListener("scroll", check, { passive: true });
     return () => el.removeEventListener("scroll", check);
-  }, [hasStartedChat, messages]);
+  }, [hasStartedChat]);
 
   useEffect(() => {
     if (!hasStartedChat) return;
     const el = scrollRef.current;
     if (!el) return;
-    if (userJustSentRef.current || isAutoScroll) {
+
+    if (userJustSentRef.current) {
       el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
       userJustSentRef.current = false;
+    } else {
+      const dist = el.scrollHeight - el.scrollTop - el.clientHeight;
+      if (dist < 200) {
+        el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+      }
     }
-  }, [messages, isLoading, hasStartedChat, isAutoScroll]);
-
-  // Fetch workspace file metadata whenever the conversation changes
-  useEffect(() => {
-    if (!conversationId) { setWorkspaceFiles([]); return; }
-    const API_BASE = import.meta.env.VITE_API_URL || "";
-    fetch(`${API_BASE}/api/tasks/workspace/${conversationId}`, { credentials: "include" })
-      .then(r => r.ok ? r.json() : null)
-      .then(data => { if (data) setWorkspaceFiles(data.files || []); })
-      .catch(() => {});
-  }, [conversationId]);
-
-  const clearWorkspace = useCallback(async () => {
-    if (!conversationId) return;
-    const API_BASE = import.meta.env.VITE_API_URL || "";
-    try {
-      await fetch(`${API_BASE}/api/tasks/workspace/${conversationId}`, {
-        method: "DELETE", credentials: "include"
-      });
-      setWorkspaceFiles([]);
-    } catch {}
-  }, [conversationId]);
+  }, [messages, isLoading, hasStartedChat]);
 
   const handleFileChange = (e) => {
-    const incoming = Array.from(e.target.files);
-    setUploadedFiles((prev) => {
-      const combined = [...prev, ...incoming];
-      if (combined.length > MAX_FILES) {
-        alert(`Maximum ${MAX_FILES} files allowed per message. Only the first ${MAX_FILES} will be kept.`);
-        return combined.slice(0, MAX_FILES);
-      }
-      return combined;
-    });
-    // Auto-expand workspace panel so user sees their files immediately
-    setWorkspaceExpanded(true);
+    console.log("File change triggered with files:", e.target.files);
+    setUploadedFiles((prev) => [...prev, ...Array.from(e.target.files)]);
     e.target.value = "";
   };
-
   const removeFile = (idx) =>
     setUploadedFiles((prev) => prev.filter((_, i) => i !== idx));
 
   const handleSend = (e) => {
     e?.preventDefault();
-    let text = inputValue.trim();
+    const text = inputValue.trim();
     if ((!text && uploadedFiles.length === 0) || isLoading) return;
-
-    let urgent = isUrgent;
-    if (text.startsWith("@imp ") || text.startsWith("@imp\n")) {
-      text = text.slice(5).trim();
-      urgent = true;
-    } else if (text.toLowerCase() === "@imp") {
-      return;
-    }
-
     const files = [...uploadedFiles];
     setInputValue("");
     setUploadedFiles([]);
-    setIsUrgent(false);
-    if (fileInputRef.current) fileInputRef.current.value = "";
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
     userJustSentRef.current = true;
-    send(text, files, urgent, activeOperator);
+    send(text, files);
   };
 
   const handleKeyDown = (e) => {
@@ -866,8 +639,8 @@ export default function Dashboard() {
   const handleLoadConversation = useCallback(
     async (convId) => {
       setConvLoading(true);
-      setUploadedFiles([]);
-      if (fileInputRef.current) fileInputRef.current.value = "";
+      setUploadedFiles([]);          // clear any stale file chips
+      if (fileInputRef.current) fileInputRef.current.value = ""; // clear underlying input state
       try {
         await loadConversation(convId);
       } finally {
@@ -875,52 +648,21 @@ export default function Dashboard() {
       }
       setSidebarOpen(false);
     },
-    [loadConversation]
+    [loadConversation],
   );
-
-  const downloadChatAsTxt = useCallback(() => {
-    if (!messages || messages.length === 0) return;
-
-    let text = "=========================================================\n";
-    text += "               E.V.E. ORCHESTRATION TRANSCRIPT           \n";
-    text += "=========================================================\n\n";
-
-    messages.forEach(m => {
-      const sender = m.type === 'user' ? (profile?.full_name || "USER").toUpperCase() : "E.V.E.";
-      text += `[${m.timestamp || new Date().toLocaleTimeString()}] ${sender}:\n`;
-      text += `---------------------------------------------------------\n`;
-      if (m.content) {
-        text += `${m.content}\n`;
-      }
-      if (m.file) {
-        text += `\n[📎 Attached Document: ${m.file.filename}]\n`;
-      }
-      text += `\n\n`;
-    });
-
-    const blob = new Blob([text], { type: "text/plain;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = `EVE_Transcript_${new Date().toISOString().replace(/[:.]/g, "-")}.txt`;
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
-  }, [messages, profile]);
 
   const handleDelete = useCallback(
     async (e, convId) => {
       e.stopPropagation();
       await removeConversation(convId);
     },
-    [removeConversation]
+    [removeConversation],
   );
 
   return (
     <div className="dashboard-container">
-      {/* ── Sidebar & Header Actions ── */}
-      <div className="dashboard-header" style={{ display: 'flex', gap: '8px' }}>
+      {/* ── Sidebar ── */}
+      <div className="dashboard-header">
         <Sheet open={sidebarOpen} onOpenChange={setSidebarOpen}>
           <SheetTrigger asChild>
             <Button variant="ghost" size="icon" className="hamburger-btn">
@@ -937,7 +679,6 @@ export default function Dashboard() {
                 <button
                   className="sidebar-signout flex justify-between"
                   onClick={signOut}
-                  type="button"
                 >
                   <LogOut className="w-4 h-3 mt-0.5 mr-1.5" /> Log out
                 </button>
@@ -945,7 +686,6 @@ export default function Dashboard() {
             )}
             <button
               className="new-chat-btn"
-              type="button"
               onClick={() => {
                 startNewConversation();
                 setSidebarOpen(false);
@@ -992,10 +732,7 @@ export default function Dashboard() {
                         </div>
                         <button
                           className="history-delete-btn"
-                          type="button"
-                          onClick={(e) =>
-                            handleDelete(e, conv.conversation_id)
-                          }
+                          onClick={(e) => handleDelete(e, conv.conversation_id)}
                           disabled={deletingIds.has(conv.conversation_id)}
                         >
                           {deletingIds.has(conv.conversation_id) ? (
@@ -1007,7 +744,10 @@ export default function Dashboard() {
                       </div>
                       <div className="history-item-meta">
                         <span>
-                          {formatConversationDate(conv.last_updated)}
+                          {new Date(conv.last_updated).toLocaleDateString(
+                            "en-US",
+                            { month: "short", day: "numeric" },
+                          )}
                         </span>
                         <span className="history-item-count">
                           {conv.message_count} messages
@@ -1020,20 +760,6 @@ export default function Dashboard() {
             </ScrollArea>
           </SheetContent>
         </Sheet>
-
-        {/* ── Download Chat Button ── */}
-        {hasStartedChat && (
-          <Button
-            variant="ghost"
-            size="icon"
-            className="download-chat-btn hamburger-btn"
-            onClick={downloadChatAsTxt}
-            style={{ marginLeft: '10px' }}
-            title="Export Chat History as TXT"
-          >
-            <Download size={18} />
-          </Button>
-        )}
       </div>
 
       {/* ── Chat area ── */}
@@ -1066,18 +792,9 @@ export default function Dashboard() {
                 <button
                   key={idx}
                   className="quick-action-chip"
-                  type="button"
                   onClick={() => {
-                    // Send the quick action instantly
-                    send(qa.prompt, [...uploadedFiles], isUrgent, activeOperator);
-                    
-                    // Clear inputs just in case there was residual text or files
-                    setInputValue("");
-                    setUploadedFiles([]);
-                    setIsUrgent(false);
-                    if (fileInputRef.current) fileInputRef.current.value = "";
-                    if (textareaRef.current) textareaRef.current.style.height = "auto";
-                    userJustSentRef.current = true;
+                    setInputValue(qa.prompt);
+                    textareaRef.current?.focus();
                   }}
                 >
                   {qa.label}
@@ -1088,108 +805,79 @@ export default function Dashboard() {
         ) : (
           <div ref={scrollRef} className="messages-container">
             <div className="messages-inner">
-              {messages.map((msg, idx) => {
-                const prevMsg = idx > 0 ? messages[idx - 1] : null;
-                const currentDateStr = formatDividerDate(msg.rawDate);
-                const prevDateStr = prevMsg ? formatDividerDate(prevMsg.rawDate) : null;
-                const showDivider = currentDateStr && currentDateStr !== prevDateStr;
-
-                return (
-                  <React.Fragment key={msg.id}>
-                    {showDivider && (
-                      <div className="time-divider">
-                        <span>{currentDateStr}</span>
-                      </div>
-                    )}
-                    <MessageBubble
-                      message={msg}
-                      conversationId={conversationId}
-                      userAvatarUrl={userAvatarUrl}
-                      onRetry={retry}
-                    />
-                  </React.Fragment>
-                );
-              })}
-              {isLoading && (
-                <div className="message ai-message">
-                  <div className="message-content">
-                    <div className="message-avatar ai-avatar">
-                      <img src="/eve.jpeg" alt="EVE" className="avatar-eve" />
-                    </div>
-                    <div className="message-bubble skeleton-bubble">
-                      <div className="skeleton-content typing-indicator">
-                        <span className="typing-cursor">▌</span>
-                      </div>
-                      <div className="thinking-status">
-                        <Loader2 size={13} className="spin thinking-spinner-small" />
-                        <RotatingLoadingText />
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
+              {messages.map((msg) => (
+                <MessageBubble
+                  key={msg.id}
+                  message={msg}
+                  conversationId={conversationId}
+                  userAvatarUrl={userAvatarUrl}
+                  onRetry={retry}
+                />
+              ))}
               <div ref={messagesEndRef} />
             </div>
           </div>
         )}
       </div>
 
+      {/* ── Scroll-to-bottom button ── */}
+      {hasStartedChat && showScrollBtn && (
+        <button
+          className="scroll-to-bottom-btn"
+          onClick={scrollToBottom}
+          title="Scroll to bottom"
+        >
+          <ChevronDown size={18} />
+        </button>
+      )}
 
-      {/* ── Workspace panel (saved files only) ── */}
-      {workspaceFiles.length > 0 && (
-        <div className="workspace-panel">
-          <div className="workspace-panel-header" onClick={() => setWorkspaceExpanded(v => !v)}>
-            <span className="workspace-panel-title">
-              <FileIcon style={{ marginRight: 6, verticalAlign: 'middle' }} />
-              Workspace
-              <span className="workspace-count-badge">
-                {workspaceFiles.length > 0 && (
-                  <span className="ws-badge ws-badge--saved">{workspaceFiles.length} saved</span>
-                )}
+      {/* ── File preview strip ── */}
+      {uploadedFiles.length > 0 && (
+        <div className="file-preview-strip">
+          {uploadedFiles.map((file, idx) => (
+            <div key={idx} className="file-chip">
+              <span className="flex">
+                <FileIcon className="mt-0.5 mr-1.5" /> {file.name} (
+                {(file.size / 1024).toFixed(1)} KB)
               </span>
-            </span>
-            <span className="workspace-panel-actions">
               <button
-                className="ws-clear-btn"
-                type="button"
-                title="Clear workspace"
-                onClick={(e) => { e.stopPropagation(); clearWorkspace(); }}
+                className="file-chip-remove"
+                onClick={() => removeFile(idx)}
               >
-                <X size={12} /> Clear
+                <X size={12} />
               </button>
-              <ChevronDown
-                size={14}
-                style={{ transform: workspaceExpanded ? 'rotate(180deg)' : 'none', transition: 'transform 0.2s' }}
-              />
-            </span>
-          </div>
-
-          {workspaceExpanded && (
-            <div className="workspace-files-grid">
-              {workspaceFiles.map((file, idx) => (
-                <div key={`saved-${idx}`} className="ws-file-chip ws-file-chip--saved">
-                  <span className="ws-file-name" title={file.filename}>{file.filename}</span>
-                  <span className="ws-file-size">{((file.file_size || 0) / 1024).toFixed(1)}KB</span>
-                </div>
-              ))}
             </div>
-          )}
+          ))}
         </div>
       )}
 
-      {/* ── Input bar ── */}
-      <div className={`input-area${isUrgent ? " input-area--urgent" : ""}${activeOperator ? " input-area--evecode" : ""}`}>
-        {showScrollButton && (
-          <button 
-            className="scroll-to-bottom-chip" 
-            onClick={() => scrollToBottom("smooth")}
-            type="button"
-          >
-            <ArrowDown size={14} /> Scroll to bottom
-          </button>
+      {/* ── Input bar (fixed at bottom) ── */}
+      <div className="input-area">
+        {isLoading && (
+          <section className="task-progress" aria-label="Task progress">
+            <div className="task-summary">
+              <Loader2 size={16} className="spin thinking-spinner" />
+              <strong role="status">
+                {progress?.offline ? (stopping ? "Retrying cancellation…" : "Reconnecting…")
+                  : stopping ? "Stopping task…"
+                  : !progress ? "Preparing your request…"
+                  : progress.execution_status === "queued" ? "Queued"
+                  : progress.steps?.length ? "Task progress" : "Finishing…"}
+              </strong>
+              <button type="button" className="task-stop" disabled={stopping} onClick={cancelTask}>
+                <span aria-hidden="true" /> Stop
+              </button>
+            </div>
+            {progress?.steps?.map(step => (
+              <div className="task-step" key={step.id}>
+                <span>{step.capability.replaceAll("_", " ")}</span>
+                <span>{step.worker || (step.status === "queued" ? "Waiting for worker" : "—")}</span>
+                <span data-state={step.status}>{step.status}</span>
+              </div>
+            ))}
+          </section>
         )}
-
-      {/* Hidden file input — outside form so clicks never trigger submit */}
+        <form onSubmit={handleSend} className="input-form">
           <input
             id={`file-upload-${conversationId || "new"}`}
             ref={fileInputRef}
@@ -1198,145 +886,20 @@ export default function Dashboard() {
             style={{ display: "none" }}
             onChange={handleFileChange}
           />
-
-        {/* ── Pending file strip ── lives inside fixed input-area so it's always visible */}
-        {uploadedFiles.length > 0 && (
-          <div className="pending-files-strip pending-files-strip--inline">
-            <span className="pending-files-label"><Paperclip size={12} /> {uploadedFiles.length} file{uploadedFiles.length > 1 ? 's' : ''} to send</span>
-            <div className="pending-files-chips">
-              {uploadedFiles.map((file, idx) => (
-                <div key={`pending-${idx}`} className="pending-file-chip">
-                  <span className="pending-file-name" title={file.name}>{file.name}</span>
-                  <span className="pending-file-size">{(file.size / 1024).toFixed(1)}KB</span>
-                  <button
-                    type="button"
-                    className="pending-file-remove"
-                    onClick={() => removeFile(idx)}
-                    title="Remove"
-                  >
-                    <X size={10} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        <form onSubmit={handleSend} className={`input-form${activeOperator ? " chat-input--evecode-form" : ""}`}>
-
-          <div className="attach-btn-wrapper">
-            <button
-              type="button"
-              className={`attach-btn${uploadedFiles.length > 0 ? ' attach-btn--has-files' : ''}`}
-              title={""} /* Removed native title to replace with custom tooltip */
-              onClick={(e) => { e.preventDefault(); fileInputRef.current?.click(); }}
-              style={{ position: 'relative' }}
-            >
-              <Paperclip size={18} />
-              {uploadedFiles.length > 0 && (
-                <span style={{
-                  position: 'absolute',
-                  top: '-6px',
-                  right: '-6px',
-                  width: '16px',
-                  height: '16px',
-                  borderRadius: '50%',
-                  background: '#fbbf24',
-                  color: '#000',
-                  fontSize: '9px',
-                  fontWeight: '800',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  lineHeight: 1,
-                }}>
-                  {uploadedFiles.length}
-                </span>
-              )}
-            </button>
-            <div className="attach-tooltip">Attach files (max 20)</div>
-          </div>
-
-          <button
-            type="button"
-            className={`urgent-btn${isUrgent ? " urgent-btn--active" : ""}`}
-            onClick={() => setIsUrgent((v) => !v)}
-            title={
-              isUrgent
-                ? "Urgent mode ON — click to disable"
-                : "Mark as urgent task"
-            }
-          >
-            <Zap size={16} />
-          </button>
-
-          <div className="relative">
-            <button
-              type="button"
-              className={`urgent-btn eve-btn${activeOperator ? " eve-btn--active" : ""}`}
-              onClick={() => setShowOperatorMenu((v) => !v)}
-              title={activeOperator ? `Target: ${activeOperator}` : "Select Target Laptop"}
-            >
-              <SquareTerminal size={16} />
-            </button>
-            {showOperatorMenu && (
-              <div className="absolute bottom-full mb-2 right-0 bg-[#0f1623] border border-slate-700/50 rounded-lg shadow-2xl py-2 w-56 z-50">
-                <div className="text-xs px-3 pb-2 text-slate-500 border-b border-slate-800 mb-2 font-mono">REMOTE EXECUTION:</div>
-                <button 
-                  type="button"
-                  className={`w-full text-left px-4 py-2 hover:bg-[#151e32] transition text-sm ${!activeOperator ? "text-cyan-400 font-bold" : "text-slate-400"}`}
-                  onClick={() => { setActiveOperator(null); setShowOperatorMenu(false); }}
-                >
-                  (Auto Routing)
-                </button>
-                {availableOperators.length === 0 && (
-                   <div className="px-4 py-3 text-xs text-slate-500 italic">No operators online</div>
-                )}
-                {availableOperators.map(op => (
-                  <button
-                    key={op.id || op.name}
-                    type="button"
-                    className={`w-full text-left px-4 py-2 hover:bg-[#151e32] transition text-sm flex items-center justify-between ${activeOperator === (op.name || op.id) ? "text-orange-400 font-bold" : "text-slate-300"}`}
-                    onClick={() => { setActiveOperator(op.name || op.id); setShowOperatorMenu(false); }}
-                  >
-                    <div className="flex items-center gap-2">
-                       <div className="relative flex items-center justify-center">
-                         <span className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${(op.status||'').toLowerCase() === "busy" ? "bg-yellow-400" : "bg-green-500 relative z-10"}`} />
-                         {(op.status||'').toLowerCase() !== "busy" && (
-                           <span className="animate-ping absolute inline-flex h-2.5 w-2.5 rounded-full bg-green-400 opacity-75"></span>
-                         )}
-                       </div>
-                       <span className="truncate">{op.name || op.id}</span>
-                    </div>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
+          <label htmlFor={`file-upload-${conversationId || "new"}`} className="attach-btn" style={{ cursor: 'pointer' }}>
+            <Paperclip size={18} />
+          </label>
           <textarea
             ref={textareaRef}
             rows={1}
-            placeholder={
-              activeOperator
-                ? `⚡ Command ${activeOperator} (Local)...`
-                : isUrgent 
-                ? "⚡ Type your urgent task..." 
-                : "Message E.V.E..."
-            }
+            placeholder="Message E.V.E…"
             value={inputValue}
-            onChange={(e) => {
-              setInputValue(e.target.value);
-              e.target.style.height = "auto";
-              e.target.style.height = Math.min(e.target.scrollHeight, 150) + "px";
-            }}
+            onChange={(e) => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
-            className={`chat-input${activeOperator ? " chat-input--evecode" : ""}`}
-            style={{ resize: "none", overflowY: inputValue.length > 0 ? "auto" : "hidden" }}
+            className="chat-input"
             data-testid="chat-input"
             disabled={isLoading}
           />
-
           <button
             type="submit"
             className="send-button"
@@ -1351,10 +914,6 @@ export default function Dashboard() {
             )}
           </button>
         </form>
-        {/* ── AI Disclaimer ── */}
-        <p className="ai-disclaimer">
-          E.V.E. can make mistakes. AI&#8209;generated content may be inaccurate — verify important information.
-        </p>
       </div>
     </div>
   );

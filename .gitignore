@@ -20,6 +20,7 @@ backend/master_controller/cache.json
 backend/master_controller/performance_metrics.json
 backend/subprocess_output.log
 backend/static/generated_files/
+backend/.receipts/
 
 # ── Environment / secrets ─────────────────────────────────────────────────────
 # Keep .env files OUT of git — they contain API keys and DB passwords!
@@ -30,6 +31,7 @@ frontend/.env.local
 
 # ── Node / Frontend ────────────────────────────────────────────────────────────
 node_modules/
+.vite/
 frontend/dist/
 frontend/build/
 .npm/
@@ -48,3 +50,13 @@ logs/
 
 # ── Test / debug scripts ──────────────────────────────────────────────────────
 backend/test_*.py
+
+# Local Docker settings, demos and generated diagnostics
+/.env
+backend/workers/demo_workspace/
+backend/workers/hello_world_numbers.py
+frontend/gitlog.txt
+frontend/unimported_out.txt
+/eve-code.zip
+.env.*
+!.env.example

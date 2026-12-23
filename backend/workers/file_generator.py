@@ -7,6 +7,7 @@ from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, PageBreak, 
 from reportlab.lib.enums import TA_LEFT, TA_CENTER
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
+
 try:
     from docx import Document
     from docx.shared import Pt, Inches
@@ -41,124 +42,6 @@ def markdown_to_text(md_text: str) -> str:
     return md_text
 
 
-def preprocess_markdown(content: str) -> str:
-    """
-    Fix common AI formatting issues before markdown conversion:
-    - Inline numbered lists: "text 1. Item one 2. Item two" → proper newline-separated list
-    - Inline bullet runs: "- item1 - item2" jammed on one line → each on its own line
-    """
-    import re
-
-    # ── Step 1: split inline numbered lists ──────────────────────────────────
-    # Pattern: a digit followed by ". " inside the middle of a sentence.
-    # We want to insert a newline before each "N. " that is NOT at the start of a line.
-    # Handles: "some intro: 1. Foo bar 2. Baz qux 3. ..."
-    # Strategy: find paragraphs that contain " 2. " (i.e. have an inline continuation)
-    # and reformat the whole paragraph as a proper list.
-    def fix_inline_numbered(text: str) -> str:
-        lines = text.split('\n')
-        result = []
-        for line in lines:
-            stripped = line.strip()
-            # Skip table rows — any line with | is markdown table syntax, never touch it
-            if '|' in stripped:
-                result.append(line)
-                continue
-            # Skip lines that are already a proper list item or heading
-            if re.match(r'^(\s*[-*+]|\s*\d+\.|\s*#)', stripped):
-                result.append(line)
-                continue
-            # Check if line contains inline numbered list items (e.g. " 2. " " 3. ")
-            if re.search(r'\s\d+\.\s', stripped):
-                # Split on any "N. " boundary that is preceded by a space or colon
-                # First, find if there's an intro prefix ending with ": " or just a number
-                intro_match = re.match(r'^(.*?[:\.])\s*(\d+\.\s)', stripped)
-                if intro_match:
-                    intro = intro_match.group(1).strip()
-                    # Split the rest into numbered items
-                    rest = stripped[len(intro_match.group(1)):].strip()
-                    items = re.split(r'\s+(?=\d+\.\s)', rest)
-                    result.append(intro)
-                    result.append('')
-                    for item in items:
-                        item = item.strip()
-                        if item:
-                            result.append(item)
-                    result.append('')
-                else:
-                    # No obvious intro — just split on numbered boundaries
-                    items = re.split(r'\s+(?=\d+\.\s)', stripped)
-                    for item in items:
-                        item = item.strip()
-                        if item:
-                            result.append(item)
-                    result.append('')
-            else:
-                result.append(line)
-        return '\n'.join(result)
-
-    # ── Step 2: split inline bullet runs ─────────────────────────────────────
-    # Handles both hyphen bullets: "- A - B - C" all on one line
-    # AND asterisk bullets: "text * **Item1**: desc * **Item2**: desc"
-    # (LLMs frequently use * as an inline list marker instead of a new line)
-    def fix_inline_bullets(text: str) -> str:
-        lines = text.split('\n')
-        result = []
-        for line in lines:
-            stripped = line.strip()
-            # Skip table rows — any line with | is markdown table syntax, never touch it
-            if '|' in stripped:
-                result.append(line)
-                continue
-            # Already a standalone bullet on its own line
-            if re.match(r'^[-*+]\s', stripped):
-                result.append(line)
-                continue
-
-            # ── Inline hyphen bullets: "text - item A - item B" ──
-            if len(re.findall(r'(?<!\w)-\s', stripped)) >= 2:
-                items = re.split(r'\s+-\s+', stripped)
-                for item in items:
-                    item = item.strip().lstrip('-').strip()
-                    if item:
-                        result.append(f'- {item}')
-                result.append('')
-                continue
-
-            # ── Inline asterisk bullets: "intro: * Item1 desc * Item2 desc" ──
-            # Match " * " where the * is NOT part of ** (bold) — i.e. single asterisk
-            # Pattern: space + single * + space, where preceding/following char is not *
-            inline_star_bullets = re.findall(r'(?<!\*)\*(?!\*)', stripped)
-            if len(inline_star_bullets) >= 2:
-                # Split on " * " boundaries (single asterisk, not **)
-                parts = re.split(r'\s+(?<!\*)\*(?!\*)\s+', stripped)
-                # First part may be an intro sentence (no bullet)
-                first = parts[0].strip()
-                rest = parts[1:]
-                if first and rest:
-                    result.append(first)
-                    result.append('')
-                    for item in rest:
-                        item = item.strip()
-                        if item:
-                            result.append(f'- {item}')
-                    result.append('')
-                else:
-                    for item in parts:
-                        item = item.strip()
-                        if item:
-                            result.append(f'- {item}')
-                    result.append('')
-                continue
-
-            result.append(line)
-        return '\n'.join(result)
-
-    content = fix_inline_numbered(content)
-    content = fix_inline_bullets(content)
-    return content
-
-
 def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
     """Generate PDF from Markdown content using xhtml2pdf, returns (file_data, filename)"""
     from xhtml2pdf import pisa
@@ -166,40 +49,8 @@ def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
     
     buffer = BytesIO()
     
-    # 1. Pre-process to fix inline list formatting issues from LLM output
-    content = preprocess_markdown(content)
-
-    # 1.5 Safety check: LLMs sometimes hit token limits and leave code blocks unclosed. 
-    # If a markdown code block is unclosed, Python Markdown ignores the opening ``` entirely,
-    # causing raw HTML inside it to be rendered as literal UI elements instead of text!
-    import re
-    if len(re.findall(r'^```', content, flags=re.MULTILINE)) % 2 != 0:
-        content += '\n```\n'
-
-    # 2. Convert markdown to HTML
+    # 1. Convert markdown to HTML HTML
     html_body = markdown.markdown(content, extensions=['tables', 'fenced_code'])
-    
-    # xhtml2pdf handles <pre> tags extremely poorly when text needs to wrap.
-    # It either collapses newlines, or lets text bleed off the page, and fails background rendering.
-    # We bypass this by manually converting <pre> blocks into standard <div> blocks with explicit <br/> and &nbsp;.
-    import html
-    def transform_code_block(match):
-        inner_html = match.group(1)
-        if inner_html.endswith('\n'):
-            inner_html = inner_html[:-1]
-        
-        # Replace newlines with <br/> to natively force line breaks in the div
-        inner_html = inner_html.replace('\n', '<br/>\n')
-        
-        # Replace double spaces with &nbsp; + space to preserve visual indentation but allow word wrapping
-        while '  ' in inner_html:
-            inner_html = inner_html.replace('  ', '&nbsp; ')
-            
-        return f'<div class="code-box">{inner_html}</div>'
-
-    import re
-    html_body = re.sub(r'<pre><code[^>]*>(.*?)</code></pre>', transform_code_block, html_body, flags=re.DOTALL)
-    html_body = re.sub(r'<pre>(.*?)</pre>', transform_code_block, html_body, flags=re.DOTALL)
     
     # 2. Build complete HTML document with gorgeous CSS
     html_content = f"""
@@ -210,7 +61,7 @@ def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
     <style>
         @page {{
             size: letter portrait;
-            margin: 2.2cm 2.4cm 2.5cm 2.4cm;
+            margin: 2cm;
             @frame footer_frame {{
                 -pdf-frame-content: footer_content;
                 left: 50pt; width: 512pt; top: 772pt; height: 20pt;
@@ -218,142 +69,78 @@ def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
         }}
         body {{
             font-family: Helvetica, Arial, sans-serif;
-            color: #1a1a2e;
-            font-size: 11.5pt;
-            line-height: 1.75;
-            text-align: justify;
-        }}
-        h1 {{
-            color: #0f0c29;
-            text-align: center;
-            font-size: 26pt;
-            font-weight: bold;
-            letter-spacing: 0.5pt;
-            padding-bottom: 14px;
-            margin-bottom: 6px;
-            border-bottom: 3px solid #302b63;
-        }}
-        .subtitle-line {{
-            text-align: center;
-            color: #757575;
-            font-size: 10pt;
-            margin-bottom: 32px;
-        }}
-        h2 {{
-            color: #302b63;
-            font-size: 15pt;
-            font-weight: bold;
-            margin-top: 30px;
-            margin-bottom: 10px;
-            padding-left: 10px;
-            border-left: 4px solid #302b63;
-        }}
-        h3 {{
-            color: #1a6fa8;
-            font-size: 12.5pt;
-            font-weight: bold;
-            margin-top: 18px;
-            margin-bottom: 6px;
-        }}
-        h4 {{
-            color: #24243e;
-            font-size: 11.5pt;
-            font-weight: bold;
-            margin-top: 12px;
-        }}
-        p {{
-            margin-bottom: 10px;
-            text-align: justify;
-        }}
-        ul, ol {{
-            margin-bottom: 12px;
-            margin-left: 22px;
-            text-align: left;
-        }}
-        li {{
-            margin-bottom: 5px;
+            color: #2c3e50;
+            font-size: 13pt;
             line-height: 1.6;
         }}
-        strong {{
-            color: #302b63;
-            font-weight: bold;
+        h1 {{
+            color: #1a252f;
+            text-align: center;
+            border-bottom: 2px solid #ecf0f1;
+            padding-bottom: 12px;
+            margin-bottom: 25px;
+            font-size: 24pt;
         }}
-        em {{
-            color: #444;
-            font-style: italic;
+        h2 {{
+            color: #2980b9;
+            margin-top: 25px;
+            margin-bottom: 15px;
+            font-size: 18pt;
         }}
-        code {{
-            font-family: Courier, monospace;
-            font-size: 10pt;
-            background-color: #f5f5f5;
-            color: #24292e;
-            padding: 2px 4px;
-            border-radius: 3px;
-        }}
-        .code-box {{
-            background-color: #f7f7f9;
-            color: #24292e;
-            border-left: 4px solid #d1d5da;
-            padding: 12px 16px;
-            font-family: Courier, monospace;
-            font-size: 9.5pt;
-            margin: 16px 0;
-            line-height: 1.4;
-        }}
-        table {{
-            width: 100%;
-            border-collapse: collapse;
-            margin: 20px 0;
-            font-size: 10.5pt;
-        }}
-        th {{
-            background-color: #302b63;
-            color: #ffffff;
-            padding: 9px 12px;
-            text-align: left;
-            font-weight: bold;
-        }}
-        td {{
-            border: 1px solid #d0d0e8;
-            padding: 8px 12px;
-            text-align: left;
-        }}
-        tr:nth-child(even) td {{
-            background-color: #f5f5ff;
+        h3 {{
+            color: #34495e;
+            font-size: 14pt;
         }}
         img {{
             max-width: 100%;
             display: block;
             margin: 20px auto;
-            border: 1px solid #d0d0e8;
+            border: 2px solid #ecf0f1;
+        }}
+        p {{
+            margin-bottom: 15px;
+        }}
+        ul, ol {{
+            margin-bottom: 15px;
+            margin-left: 20px;
+        }}
+        li {{
+            margin-bottom: 5px;
+        }}
+        table {{
+            width: 100%;
+            border-collapse: collapse;
+            margin: 20px 0;
+        }}
+        th, td {{
+            border: 1px solid #bdc3c7;
+            padding: 10px;
+            text-align: left;
+        }}
+        th {{
+            background-color: #ecf0f1;
+        }}
+        pre {{
+            background-color: #f8f9fa;
+            border: 1px solid #e9ecef;
+            padding: 15px;
+            font-family: Courier, monospace;
+            font-size: 11pt;
+            white-space: pre-wrap;
         }}
         .title-block {{
-            margin-bottom: 24px;
-            text-align: center;
-        }}
-        .subtitle-line {{
-            text-align: center;
-            color: #757575;
-            font-size: 10pt;
-            margin-bottom: 28px;
-        }}
-        .divider {{
-            border: none;
-            border-top: 1px solid #d0d0e8;
-            margin: 20px 0;
+            margin-bottom: 30px;
         }}
     </style>
     </head>
     <body>
-        <div id="footer_content" style="text-align:center; font-size:9pt; color:#888888; border-top: 1px solid #d0d0e8; padding-top:4px;">
-            E.V.E. System &mdash; Generated Document | Page <pdf:pagenumber>
+        <div id="footer_content" style="text-align:center; font-size:10pt; color:#7f8c8d;">
+            E.V.E. System - Generated Document | Page <pdf:pagenumber>
         </div>
         
         <div class="title-block">
             <h1>{title.replace('_', ' ')}</h1>
-            <div class="subtitle-line">Generated by E.V.E. &mdash; Execution Versatility Engine</div>
         </div>
-        <hr class="divider">
         
         {html_body}
     </body>
@@ -381,9 +168,7 @@ def generate_pdf(content: str, title: str = "Document") -> tuple[BytesIO, str]:
         print("❌ Error generating PDF with xhtml2pdf")
         
     buffer.seek(0)
-    import re
-    safe_title = re.sub(r'[<>:"/\\|?*]', '', title).strip()
-    filename = f"{safe_title[:80]}.pdf"
+    filename = f"{title.replace(' ', '_')[:30]}.pdf"
     return buffer, filename
 
 
@@ -433,9 +218,7 @@ def generate_docx(content: str, title: str = "Document") -> tuple[BytesIO, str]:
     doc.save(buffer)
     buffer.seek(0)
 
-    import re
-    safe_title = re.sub(r'[<>:"/\\|?*]', '', title).strip()
-    filename = f"{safe_title[:80]}.docx"
+    filename = f"{title.replace(' ', '_')[:30]}.docx"
     return buffer, filename
 
 

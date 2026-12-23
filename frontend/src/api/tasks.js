@@ -2,14 +2,10 @@
 // All requests go to the FastAPI backend (port 8000),
 // which then proxies to the master controller (port 8001).
 
-import { apiFetch } from "./client";
+import { API_BASE, apiFetch } from "./client";
 
 
 async function apiFetchForm(path, formData) {
-  const configuredUrl = import.meta.env.VITE_API_URL;
-  const API_BASE = (typeof window !== "undefined" && window.location.origin)
-    ? window.location.origin
-    : (configuredUrl || "http://parvathy.local");
   const res = await fetch(`${API_BASE}${path}`, {
     method: "POST",
     credentials: "include",
@@ -33,34 +29,33 @@ async function apiFetchForm(path, formData) {
  * @param {string}      message        User's text
  * @param {string|null} conversationId Existing conversation ID (null = new)
  * @param {File[]}      files          Optional attachments
- * @param {boolean}     isUrgent       Mark as urgent task
- * @param {string|null} clientTime     Local HH:MM time from browser — stored in
- *                                     DB and echoed back so timestamps always
- *                                     show the user's own timezone on reload.
  */
-export async function sendMessage(
-  message,
-  conversationId = null,
-  files = [],
-  isUrgent = false,
-  clientTime = null,
-  targetWorker = null
-) {
+export function newRequestId() {
+  // randomUUID is unavailable on plain HTTP LAN origins.
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, "0")).join("");
+  return hex.replace(/(.{8})(.{4})(.{4})(.{4})(.{12})/, "$1-$2-$3-$4-$5");
+}
+
+export async function jobProgress(id, cancel = false) {
+  const res = await fetch(`${API_BASE}/api/tasks/jobs/${id}${cancel ? "/cancel" : ""}`, {
+    method: cancel ? "POST" : "GET",
+    credentials: "include",
+    cache: "no-store",
+    signal: AbortSignal.timeout(6000),
+  });
+  if (res.status === 404) return null; // The master is still preparing the plan.
+  if (!res.ok) throw new Error("Task status unavailable");
+  return res.json();
+}
+
+export async function sendMessage(message, conversationId = null, files = [], requestId = newRequestId()) {
   const form = new FormData();
+  form.append("request_id", requestId);
   form.append("message", message);
   if (conversationId) form.append("conversation_id", conversationId);
-  if (isUrgent) form.append("is_urgent", "true");
-  if (targetWorker) form.append("target_worker", targetWorker);
-
-  // ✅ Always send a local time string so the backend can store and echo it.
-  // If the caller didn't supply one, generate it here as a safety fallback.
-  const timeToSend = clientTime || new Date().toLocaleTimeString("en-US", {
-    hour: "numeric",
-    minute: "2-digit",
-    hour12: true,
-  }).toLowerCase();
-  form.append("client_time", timeToSend);
-
   files.forEach((f) => form.append("files", f));
 
   return apiFetchForm("/api/tasks/message", form);

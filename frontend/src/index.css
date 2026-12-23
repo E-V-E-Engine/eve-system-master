@@ -19,12 +19,11 @@ body {
   font-family: "Manrope", sans-serif;
   margin: 0;
   background-color: var(--bg-primary);
-  color: white;
-  -webkit-tap-highlight-color: transparent; /* Makes buttons feel native on touch */
+   color:white;
 }
 
 .app {
-  min-height: 100dvh; /* Fixes mobile Safari/Chrome address bar hiding */
+  min-height: 100vh;
   display: flex;
   flex-direction: column;
 }

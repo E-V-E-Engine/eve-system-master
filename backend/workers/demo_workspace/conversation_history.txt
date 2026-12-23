@@ -1,5 +1,0 @@
-USER: hi
-ASSISTANT: (no response)
-USER: what changes u made
-ASSISTANT: No changes were made.
-USER: then whats was this hi

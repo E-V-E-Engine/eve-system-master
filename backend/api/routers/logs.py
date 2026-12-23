@@ -2,11 +2,14 @@
 Logs Router - Retrieve logs from workers/master controller
 """
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
 from core.database import get_connection
 from core.console_capture import get_console_logs
-from api.deps import get_current_user
+from api.deps import require_admin
+from api.routers.tasks import _get_master_url
+from core.config import INTERNAL_API_KEY
+from secrets import compare_digest
 from typing import List, Optional
 import os
 import json
@@ -29,6 +32,7 @@ import time as _time
 _worker_cache = {"data": [], "ts": 0}
 
 router = APIRouter(prefix="/api/logs", tags=["logs"])
+admin_router = APIRouter(dependencies=[Depends(require_admin)])
 
 # ─────────────────────────────────────────────────────────────
 # Agent log filter — mirrors the frontend filterForAgent logic
@@ -50,9 +54,6 @@ def _agent_filter(line: str, agent: str) -> bool:
     a = agent.lower()
     if a == "documentation":
         return "[documentation]" in l or "[doc]" in l
-    if a == "operator":
-        # Match [operator] AND @-suffixed variants like [operator-alpha@237]
-        return "[operator" in l
     if a == "misc":
         # Everything NOT stamped with a known worker prefix:
         # master controller output, startup messages, capture threads, etc.
@@ -61,7 +62,6 @@ def _agent_filter(line: str, agent: str) -> bool:
             or "[documentation]" in l
             or "[doc]" in l
             or "[analysis]" in l
-            or "[operator" in l   # catches [operator] and [operator-alpha@237]
         )
     return f"[{a}]" in l
 
@@ -80,7 +80,33 @@ def get_subprocess_logs(limit: int = 200):
     return []
 
 
-@router.get("/subprocess-status")
+from pydantic import BaseModel
+
+class LogIngestPayload(BaseModel):
+    message: str
+
+@router.post("/ingest")
+def ingest_remote_log(payload: LogIngestPayload, x_internal_key: str = Header(default="")):
+    """Receive logs from remote workers via HTTP and append to local EVE logs"""
+    if not INTERNAL_API_KEY or not compare_digest(x_internal_key.encode(), INTERNAL_API_KEY.encode()):
+        raise HTTPException(status_code=401, detail="Invalid worker credentials")
+    try:
+        message = payload.message
+        if not message:
+            return {"status": "ignored"}
+
+        mode = "a" if os.path.exists(_SUBPROCESS_LOG_FILE) else "w"
+        with open(_SUBPROCESS_LOG_FILE, mode, encoding="utf-8") as f:
+            f.write(message + "\n")
+            f.flush()
+
+        return {"status": "ok"}
+    except Exception as e:
+        print(f"Error ingesting log: {e}")
+        return {"status": "error", "detail": str(e)}
+
+
+@admin_router.get("/subprocess-status")
 def subprocess_status():
     """Check subprocess capture status and show sample logs"""
     try:
@@ -101,7 +127,7 @@ def subprocess_status():
         }
 
 
-@router.get("/subprocess-stats")
+@admin_router.get("/subprocess-stats")
 def subprocess_stats():
     """Get detailed subprocess capture statistics"""
     try:
@@ -140,24 +166,24 @@ def subprocess_stats():
         }
 
 
-@router.get("/worker/{worker_name}")
+@admin_router.get("/worker/{worker_name}")
 def get_worker_logs(
     worker_name: str,
     limit: int = 50,
     user=None  # Optional - can be public
 ):
     """Get recent logs for a specific worker (coding, documentation, analysis)"""
-    
+
     valid_workers = ["coding", "documentation", "analysis"]
     if worker_name.lower() not in valid_workers:
         raise HTTPException(
             status_code=400,
             detail=f"Invalid worker. Must be one of: {', '.join(valid_workers)}"
         )
-    
+
     con = get_connection()
     cur = con.cursor()
-    
+
     try:
         # Query system_logs table for recent logs from this worker
         cur.execute(
@@ -172,7 +198,7 @@ def get_worker_logs(
             """,
             (f"%{worker_name}%", f"%{worker_name}%", limit)
         )
-        
+
         rows = cur.fetchall()
         logs = [
             {
@@ -184,9 +210,9 @@ def get_worker_logs(
             }
             for row in rows
         ]
-        
+
         return {"worker": worker_name, "logs": logs}
-        
+
     except Exception as e:
         print(f"Error fetching logs: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch logs")
@@ -195,13 +221,13 @@ def get_worker_logs(
         con.close()
 
 
-@router.get("/system")
+@admin_router.get("/system")
 def get_system_logs(limit: int = 100, log_type: Optional[str] = None):
     """Get recent system logs"""
-    
+
     con = get_connection()
     cur = con.cursor()
-    
+
     try:
         if log_type:
             cur.execute(
@@ -224,7 +250,7 @@ def get_system_logs(limit: int = 100, log_type: Optional[str] = None):
                 """,
                 (limit,)
             )
-        
+
         rows = cur.fetchall()
         logs = [
             {
@@ -236,9 +262,9 @@ def get_system_logs(limit: int = 100, log_type: Optional[str] = None):
             }
             for row in rows
         ]
-        
+
         return {"logs": logs}
-        
+
     except Exception as e:
         print(f"Error fetching system logs: {e}")
         raise HTTPException(status_code=500, detail="Failed to fetch system logs")
@@ -247,16 +273,16 @@ def get_system_logs(limit: int = 100, log_type: Optional[str] = None):
         con.close()
 
 
-@router.get("/console")
+@admin_router.get("/console")
 def get_console_output(limit: int = 300):
     """Get real-time console output from the system (combined FastAPI + subprocess output)"""
     try:
         # Get subprocess logs (from E.V.E system - master + workers)
         subprocess_logs = get_subprocess_logs(limit)
-        
+
         # Get FastAPI console logs (uvicorn access logs, print statements, etc.)
         fastapi_logs = get_console_logs(limit)
-        
+
         # Merge both sources — subprocess first, then add unique console lines
         seen = set(subprocess_logs) if subprocess_logs else set()
         all_logs = list(subprocess_logs) if subprocess_logs else []
@@ -264,14 +290,14 @@ def get_console_output(limit: int = 300):
             if line not in seen:
                 seen.add(line)
                 all_logs.append(line)
-        
+
         # Keep only the most recent `limit` lines
         all_logs = all_logs[-limit:]
-        
+
         source = "both" if subprocess_logs and fastapi_logs else ("subprocess" if subprocess_logs else "fastapi")
-        
+
         return {
-            "console_logs": all_logs, 
+            "console_logs": all_logs,
             "count": len(all_logs),
             "source": source,
             "status": "success",
@@ -282,7 +308,7 @@ def get_console_output(limit: int = 300):
         raise HTTPException(status_code=500, detail="Failed to fetch console logs")
 
 
-@router.get("/console-debug")
+@admin_router.get("/console-debug")
 def debug_console_output():
     """Debug endpoint - get ALL console logs and info"""
     try:
@@ -299,7 +325,7 @@ def debug_console_output():
         raise HTTPException(status_code=500, detail="Debug failed")
 
 
-@router.get("/console-test")
+@admin_router.get("/console-test")
 def test_console_logging():
     """Test endpoint - verify console capture is working"""
     try:
@@ -307,7 +333,7 @@ def test_console_logging():
         print("[TEST] Console capture test message 1")
         print("[TEST] Console capture test message 2")
         print(f"[TEST] Test timestamp: {__import__('datetime').datetime.now().isoformat()}")
-        
+
         # Return all logs
         logs = get_console_logs(100)
         return {
@@ -321,19 +347,19 @@ def test_console_logging():
         raise HTTPException(status_code=500, detail="Test failed")
 
 
-@router.get("/system-metrics")
+@admin_router.get("/system-metrics")
 def get_system_metrics():
     """Get current system metrics (CPU, Memory)"""
     try:
         import psutil
-        
+
         # CPU usage (percentage)
         cpu_percent = psutil.cpu_percent(interval=0.1)
-        
+
         # Memory usage (percentage)
         memory = psutil.virtual_memory()
         memory_percent = memory.percent
-        
+
         return {
             "cpu": round(cpu_percent, 2),
             "memory": round(memory_percent, 2),
@@ -353,11 +379,10 @@ _perf_metrics_cache: dict = {"data": {}, "ts": 0}
 # Cache for master queue — refresh every 5 seconds
 _master_queue_cache: dict = {"data": ({}, {}), "ts": 0}
 
-# Map DB capability name → frontend agent id used in AgentsHub.jsx
-# IMPORTANT: these must exactly match the 'id' fields in AgentsHub.jsx agent list
+# Map DB capability name → frontend agent id used in dashboardReducer.js
 _CAP_TO_FRONTEND_ID = {
-    "coding": "coding",
-    "documentation": "documentation",
+    "coding": "code",
+    "documentation": "doc",
     "analysis": "analysis",
 }
 
@@ -381,16 +406,16 @@ def _load_perf_metrics() -> dict:
     # Cache for 60 seconds to reduce DB queries
     if _perf_metrics_cache["ts"] > 0 and _perf_metrics_cache["data"] and (now - _perf_metrics_cache["ts"]) < 60:
         return _perf_metrics_cache["data"]
-    
+
     con = None
     cur = None
     try:
         con = get_connection()
         cur = con.cursor()
-        
+
         # Fetch real execution times from execution_results, grouped by capability
         cur.execute("""
-            SELECT 
+            SELECT
                 a.capability,
                 ROUND(AVG(EXTRACT(EPOCH FROM (r.completed_at - t.created_at))), 2) as avg_exec_time_s,
                 COUNT(*) as total_tasks,
@@ -401,32 +426,32 @@ def _load_perf_metrics() -> dict:
             WHERE r.completed_at > NOW() - INTERVAL '24 hours'
             GROUP BY a.capability
         """)
-        
+
         rows = cur.fetchall() or []
         result = {}
-        
+
         for row in rows:
             cap = row.get("capability", "").lower() if row else ""
             avg_s = float(row.get("avg_exec_time_s") or 0.0) if row else 0.0
             total = int(row.get("total_tasks") or 0) if row else 0
             success = int(row.get("success_count") or 0) if row else 0
-            
+
             uptime = (success / max(1, total) * 100) if total > 0 else 100.0
-            
+
             # Map capability to perf key
             perf_key = _CAP_TO_PERF_KEY.get(cap, f"Worker-{cap.title()}")
-            
+
             result[perf_key] = {
                 "avg_response_time": avg_s,
                 "total_tasks": total,
                 "success_count": success,
                 "uptime_percentage": round(uptime, 1)
             }
-        
+
         _perf_metrics_cache["data"] = result
         _perf_metrics_cache["ts"] = now
         return result
-        
+
     except Exception as e:
         print(f"[PERF] Error calculating metrics from DB: {e}")
         # Return cached data or empty dict (never fake data)
@@ -445,13 +470,13 @@ def _fetch_master_queue() -> tuple:
     # Cache master queue for 5 seconds to reduce HTTP calls
     if (now - _master_queue_cache["ts"]) < 5:
         return _master_queue_cache["data"]
-    
+
     if not http_requests:
         return {}, {}
     try:
         from core.config import INTERNAL_API_KEY
         headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
-        r = http_requests.get("http://localhost:8001/queue/stats", headers=headers, timeout=1)
+        r = http_requests.get(f"{_get_master_url()}/queue/stats", headers=headers, timeout=1)
         if r.ok:
             data = r.json()
             result = (data.get("capability_queues", {}), data.get("agents", {}))
@@ -470,7 +495,7 @@ def _fetch_master_agent_statuses() -> dict:
     try:
         from core.config import INTERNAL_API_KEY
         headers = {"X-Internal-Key": INTERNAL_API_KEY} if INTERNAL_API_KEY else {}
-        r = http_requests.get("http://localhost:8001/diagnostics", headers=headers, timeout=1)
+        r = http_requests.get(f"{_get_master_url()}/diagnostics", headers=headers, timeout=1)
         if r.ok:
             diag = r.json()
             result = {}
@@ -486,14 +511,14 @@ def _fetch_master_agent_statuses() -> dict:
     return {}
 
 
-@router.get("/agents-metrics")
+@admin_router.get("/agents-metrics")
 def get_agents_metrics():
     """Get real metrics for all agents — combines DB, performance_metrics.json
     and live master-controller queue stats."""
     global _agents_metrics_cache
     now = _time.time()
-    # Cache TTL matches frontend polling interval (5s) for responsive CPU/metric graphs
-    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 5:
+    # Increased cache to 30s to reduce DB connection exhaustion on Aiven free-tier
+    if _agents_metrics_cache["data"] is not None and (now - _agents_metrics_cache["ts"]) < 30:
         return _agents_metrics_cache["data"]
 
     # Pre-emptively update timestamp to prevent cache stampedes under heavy simultaneous load
@@ -525,9 +550,7 @@ def get_agents_metrics():
         cur.execute(
             """
             SELECT agent_id, agent_name, capability, status,
-                   last_heartbeat, 
-                   EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - last_heartbeat)) AS hb_age_s,
-                   cpu_usage, memory_usage,
+                   last_heartbeat, cpu_usage, memory_usage,
                    COALESCE(avg_execution_time, 0) AS avg_execution_time
             FROM ai_agents
             WHERE LOWER(capability) != 'gemini'
@@ -551,24 +574,15 @@ def get_agents_metrics():
             queue_agent_status = queue_agent_info.get("status", "idle") if isinstance(queue_agent_info, dict) else "idle"
             queue_has_task = queue_agent_info.get("current_task") if isinstance(queue_agent_info, dict) else None
 
-            # Detect busy from any source
-            db_status = agent.get("status", "idle")
-            
-            # If the agent is dead (no heartbeat in >45s), ignore its DB 'busy' state
-            is_dead = False
-            hb_age = agent.get("hb_age_s")
-            if hb_age is not None and hb_age > 45:
-                db_status = "idle"
-                is_dead = True
-
             # Also check diagnostics worker_health status
-            live_status = cap_statuses.get(cap, db_status)
+            live_status = cap_statuses.get(cap, agent.get("status", "idle"))
 
+            # Detect busy from any source
             is_busy = (
                 live_status == "busy"
                 or queue_agent_status == "busy"
                 or bool(queue_has_task)
-                or db_status == "busy"
+                or agent.get("status") == "busy"
             )
             if active_tasks == 0 and is_busy:
                 active_tasks = 1
@@ -593,12 +607,9 @@ def get_agents_metrics():
 
             # ── State: prefer live master data, fall back to DB status ────
             state = "Executing" if is_busy else "Idle"
-            health = "healthy" if agent.get("status") in ("idle", "busy", "active", "online") else "warning"
-            
-            if is_dead:
-                state = "Offline"
-                health = "offline"
-                
+
+            health = "healthy" if agent.get("status") in ("idle", "busy", "active") else "warning"
+
             result.append({
                 # Use a deterministic frontend id so reducer matching works
                 "id": _CAP_TO_FRONTEND_ID.get(cap, cap),
@@ -609,8 +620,8 @@ def get_agents_metrics():
                 "activeTasks": active_tasks,
                 "avgResponseTime": avg_rt_ms,
                 "successRate": round(float(success_rate), 1),
-                "cpuUtilization": 0.0 if is_dead else float(agent.get("cpu_usage") or 0),
-                "memoryUsage": 0.0 if is_dead else float(agent.get("memory_usage") or 0),
+                "cpuUtilization": float(agent.get("cpu_usage") or 0),
+                "memoryUsage": float(agent.get("memory_usage") or 0),
                 "description": f"Specializes in {cap}",
             })
 
@@ -631,7 +642,7 @@ def get_agents_metrics():
             con.close()
 
 
-@router.get("/logfile")
+@admin_router.get("/logfile")
 def get_logfile_output(limit: int = 1000):
     """Read subprocess_output.log from disk, fall back to in-memory capture"""
     # Try disk file first
@@ -655,7 +666,7 @@ def get_logfile_output(limit: int = 1000):
     return {"lines": fastapi_logs, "count": len(fastapi_logs), "source": "fastapi"}
 
 
-@router.get("/stream")
+@admin_router.get("/stream")
 async def stream_agent_logs(agent: str = "all", limit: int = 500):
     """Real-time Server-Sent Events stream of logs for a specific agent.
 
@@ -735,16 +746,16 @@ async def stream_agent_logs(agent: str = "all", limit: int = 500):
 # Global cache for the entire worker-status response to prevent master controller overload
 _full_worker_status_cache = {"data": None, "ts": 0}
 
-@router.get("/worker-status")
+@admin_router.get("/worker-status")
 def get_worker_status():
     """Proxy master controller endpoints to get live worker + task data"""
     global _full_worker_status_cache
     now = _time.time()
-    
+
     # Return cached response if less than 15 seconds old
     if _full_worker_status_cache["data"] is not None and (now - _full_worker_status_cache["ts"]) < 15:
         return _full_worker_status_cache["data"]
-        
+
     # Pre-emptively update timestamp to prevent stampedes
     _full_worker_status_cache["ts"] = now
 
@@ -775,19 +786,16 @@ def get_worker_status():
             if r2.ok:
                 diag = r2.json()
                 result["diagnostics"] = diag
-                worker_health_report = diag.get("worker_health", {})
-                workers_dict = worker_health_report.get("workers", {})
+                worker_health = diag.get("worker_health", {})
                 workers_detail = []
-                for worker_id, info in workers_dict.items():
+                for worker_id, info in worker_health.items():
                     if isinstance(info, dict):
                         workers_detail.append({
                             "id": worker_id,
-                            "name": worker_id,
-                            "specialization": worker_id.split("-")[-1].lower() if "-" in worker_id else worker_id,
-                            "status": info.get("status", "unknown"),
+                            "status": info.get("health_status", "unknown"),
                             "consecutive_failures": info.get("consecutive_failures", 0),
                             "total_failures": info.get("total_failures", 0),
-                            "last_seen": info.get("last_heartbeat_ago"),
+                            "last_seen": info.get("last_heartbeat"),
                             "task_status": info.get("status", "idle"),
                         })
                 result["workers"] = workers_detail
@@ -842,8 +850,11 @@ def get_worker_status():
                 con.close()
 
     result["db_agents"] = _worker_cache["data"]
-    
+
     # Save to top-level cache
     _full_worker_status_cache["data"] = result
-    
+
     return result
+
+
+router.include_router(admin_router)

@@ -35,8 +35,8 @@ const createInitialAgent = (config) => ({
   avgResponseTime: 0,
   lastError: null,
   health: "healthy",
-  history: Array(15).fill(null).map((_, i) => ({
-    timestamp: Date.now() - (15 - i) * 5000,
+  history: Array(120).fill(null).map((_, i) => ({
+    timestamp: Date.now() - (120 - i) * 2000,
     ...ZERO_POINT,
   })),
   failureState: null,
@@ -85,8 +85,8 @@ export const dashboardReducer = (state, action) => {
         }
 
         // Normal — just append a zeroed point (no fake data)
-        // Use ZERO_POINT so idle workers correctly show 0% CPU/metrics
-        const newHistory = [...agent.history.slice(1), { timestamp: now, ...ZERO_POINT }];
+        const lastPoint = agent.history[agent.history.length - 1] || ZERO_POINT;
+        const newHistory = [...agent.history.slice(1), { timestamp: now, ...lastPoint, timestamp: now }];
 
         return {
           ...agent,
@@ -112,29 +112,21 @@ export const dashboardReducer = (state, action) => {
       const realAgents = action.payload || [];
       const now = Date.now();
 
-      // Mapping table: frontend agent id → possible backend capability strings
-      const ID_MAP = {
-        doc:      ["doc", "documentation"],
-        code:     ["code", "coding"],
-        analysis: ["analysis"],
-      };
-
       const updatedAgents = state.agents.map((agent) => {
-        const validIds = ID_MAP[agent.id] || [agent.id];
-        // Match by exact id OR by specialization containing any valid alias
+        // Match by id — backend returns "code"/"doc"/"analysis"
         const realData = realAgents.find(
           (a) =>
-            validIds.includes(a.id) ||
-            validIds.some((alias) =>
-              (a.specialization || "").toLowerCase().includes(alias)
-            )
+            a.id === agent.id ||
+            (a.specialization || "").toLowerCase().includes(agent.id.toLowerCase()) ||
+            (agent.id === "doc" && (a.specialization || "").toLowerCase().includes("doc")) ||
+            (agent.id === "code" && (a.specialization || "").toLowerCase().includes("cod"))
         );
 
         if (!realData) return agent;
 
         // Create data point from real metrics
         // executionTime = 0 when idle (graph shows real-time activity only)
-        const isActive = (realData.activeTasks || 0) > 0 || realData.state === "Executing";
+        const isActive = (realData.activeTasks || 0) > 0;
         const dataPoint = {
           timestamp: now,
           executionTime: isActive ? (realData.avgResponseTime || 0) : 0,

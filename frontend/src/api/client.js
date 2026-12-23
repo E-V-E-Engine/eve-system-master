@@ -1,13 +1,8 @@
-// api/client.js
-//
-// FIXED: API_BASE is dynamically set to the current browser's origin so that
-// accessing the EVE system via IP address on a phone automatically routes
-// API calls to that same IP, avoiding "Failed to Fetch" and CORS errors.
-
-const configuredUrl = import.meta.env.VITE_API_URL;
-const API_BASE = (typeof window !== "undefined" && window.location.origin) 
-  ? window.location.origin 
-  : (configuredUrl || "http://parvathy.local");
+// Vite development uses a separate API. A deployed build uses its own origin
+// unless the operator supplies an explicit base URL at build time.
+const configured = import.meta.env.VITE_API_URL?.trim();
+export const API_BASE = (configured || (import.meta.env.DEV ? "http://localhost:8000" : ""))
+  .replace(/\/+$/, "");
 
 export async function apiFetch(path, options = {}) {
   const res = await fetch(`${API_BASE}${path}`, {

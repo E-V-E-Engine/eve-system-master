@@ -1,0 +1,4 @@
+# The root-context master image installs dependencies. Compose mounts the source.
+**
+!backend/
+!backend/requirements.txt

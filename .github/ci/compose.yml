@@ -1,0 +1,31 @@
+services:
+  eve-worker:
+    image: eve-worker:ci
+  coding:
+    image: eve-worker:ci
+    command: ["python", "workers/coding_worker.py"]
+    env_file: ./backend/.env
+    environment:
+      WORKER_HOST: coding
+    ports: ["127.0.0.1:5001:5001"]
+  documentation:
+    image: eve-worker:ci
+    command: ["python", "workers/doc_worker.py"]
+    env_file: ./backend/.env
+    environment:
+      WORKER_HOST: documentation
+    ports: ["127.0.0.1:5002:5002"]
+  ci-db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: eve_ci
+      POSTGRES_PASSWORD: ${CI_DB_PASSWORD:?}
+    healthcheck:
+      test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres", "-d", "eve_ci"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+  eve-master:
+    depends_on:
+      ci-db:
+        condition: service_healthy
