@@ -79,17 +79,8 @@ from dispatch_queue import DispatchQueue, DispatchUnavailable
 from artifact_validation import validated_artifact
 from execution_graph import Step, run_steps
 
-# Document parsing — optional (graceful fallback if workers pkg not on path)
-try:
-    from workers.document_parser import parse_document
-    _PARSE_AVAILABLE = True
-except ImportError:
-    try:
-        from document_parser import parse_document
-        _PARSE_AVAILABLE = True
-    except ImportError:
-        _PARSE_AVAILABLE = False
-        print("⚠️  document_parser not found — file parsing disabled")
+# The master must parse uploads even when every worker is remote.
+from core.document_parser import parse_document
 
 
 # =============================================================================
@@ -420,18 +411,16 @@ class FileProcessor:
                 "size": len(content)
             })
 
-            if _PARSE_AVAILABLE:
-                try:
-                    parsed = parse_document(file.filename, b64)
-                    if parsed and parsed.strip():
-                        parsed_texts.append(f"=== {file.filename} ===\n{parsed}")
-                        print(f"   ✅ {file.filename} parsed ({len(content)} bytes)")
-                    else:
-                        print(f"   🔎 {file.filename} ({len(content)} bytes) — no text extracted")
-                except Exception as e:
-                    print(f"   ⚠️  {file.filename}: {e}")
-            else:
-                print(f"   📎 {file.filename} ({len(content)} bytes) — parsing unavailable")
+            try:
+                parsed = parse_document(file.filename, b64)
+                if parsed and parsed.strip():
+                    parsed_texts.append(f"=== {file.filename} ===\n{parsed}")
+                    print(f"   ✅ {file.filename} parsed ({len(content)} bytes)")
+                else:
+                    print(f"   🔎 {file.filename} ({len(content)} bytes) — no text extracted")
+            except Exception as e:
+                print(f"   ⚠️  {file.filename}: {e}")
+
 
         return file_data, "\n\n".join(parsed_texts)
 

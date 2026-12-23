@@ -9,6 +9,7 @@ services:
     volumes:
       # Mount the backend directory so you don't need to rebuild image on every code change
       - ./backend:/app/backend
+      - ./runtime/worker/backend/workers:/app/runtime/worker/backend/workers:ro
       # Mount the frontend dist directory so FastAPI can serve the React frontend natively
       - ./frontend/dist:/app/frontend/dist
     env_file:

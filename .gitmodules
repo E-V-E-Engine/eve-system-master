@@ -1,0 +1,3 @@
+[submodule "runtime/worker"]
+	path = runtime/worker
+	url = https://github.com/E-V-E-Engine/eve-system-worker.git

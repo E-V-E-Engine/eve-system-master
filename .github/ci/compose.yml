@@ -1,6 +1,12 @@
 services:
   eve-worker:
     image: eve-worker:ci
+    build:
+      context: ./runtime/worker/backend
+      dockerfile: Dockerfile.worker
+    command: ["python", "workers/analysis_worker.py"]
+    env_file: ./backend/.env
+    ports: ["127.0.0.1:5003:5003"]
   coding:
     image: eve-worker:ci
     command: ["python", "workers/coding_worker.py"]
@@ -26,6 +32,9 @@ services:
       timeout: 3s
       retries: 30
   eve-master:
+    environment:
+      WORKER_HOST: 127.0.0.1
+      EVE_MASTER_URL: http://127.0.0.1:8001
     depends_on:
       ci-db:
         condition: service_healthy

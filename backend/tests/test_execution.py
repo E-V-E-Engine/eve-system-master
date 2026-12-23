@@ -10,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "master_controller"))
 
 from artifact_validation import validated_artifact
-from core.launch_config import launch_targets
+from core.launch_config import launch_targets, ensure_workers, WORKER_BACKEND
 from dispatch_queue import DispatchQueue, DispatchUnavailable
 from execution_graph import parse_steps, run_steps
 
@@ -129,6 +129,26 @@ class ValidationAndStartupTests(unittest.TestCase):
         valid = {**file, "content": base64.b64encode(b"%PDF-1.4\n").decode()}
         self.assertEqual(validated_artifact(valid), valid)
         self.assertIsNone(validated_artifact({**valid, "filename": "../demo.pdf"}))
+
+    def test_single_pc_has_all_three_pinned_workers(self):
+        masters, targets = launch_targets({"EVE_ROLE": "all"}, 8001)
+        self.assertEqual(len(masters), 1)
+        self.assertEqual(len(targets), 3)
+        ensure_workers(targets)
+        for _, script in targets:
+            self.assertTrue((WORKER_BACKEND / script).is_file())
+
+    def test_remote_only_can_parse_without_worker_checkout(self):
+        from core.document_parser import parse_document
+        from tempfile import TemporaryDirectory
+
+        _, targets = launch_targets({"EVE_ROLE": "master"}, 8001)
+        with TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "runtime" / "worker" / "backend"
+            ensure_workers(targets, missing)
+            self.assertIn("example", parse_document("note.txt", "ZXhhbXBsZQ=="))
+            with self.assertRaisesRegex(RuntimeError, "git submodule"):
+                ensure_workers(launch_targets({"EVE_ROLE": "all"}, 8001)[1], missing)
 
     def test_preserves_worker_default_and_enables_explicit_master(self):
         self.assertEqual(launch_targets({}, 8001)[0], [])

@@ -98,7 +98,7 @@ def operator(
         load_dotenv(backend_env)
         
     # Start the worker silently in the background so the Master Controller can connect to it
-    script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "backend", "workers", "operator_worker.py"))
+    script_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "operator_worker.py"))
     
     def run_worker():
         subprocess.run(
