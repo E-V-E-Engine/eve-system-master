@@ -53,6 +53,7 @@ backend/test_*.py
 
 # Local Docker settings, demos and generated diagnostics
 /.env
+frontend/.vite/
 backend/workers/demo_workspace/
 backend/workers/hello_world_numbers.py
 frontend/gitlog.txt

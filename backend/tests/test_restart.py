@@ -154,7 +154,18 @@ class RecoveryTest(unittest.TestCase):
                         "--pwfile", str(root / "pw"), "--no-locale", "-E", "UTF8"],
                        check=True, stdout=subprocess.DEVNULL)
         ctl = [str(pg / "pg_ctl"), "-D", str(db)]
-        subprocess.run(ctl + ["-l", str(root / "pg.log"), "-o", f"-p {dbport} -h 127.0.0.1", "-w", "start"], check=True)
+        # Debian's default Unix socket directory belongs to the postgres service.
+        # This disposable cluster runs as the test user and only needs loopback TCP.
+        options = f"-p {dbport} -h 127.0.0.1"
+        if os.name != "nt":
+            options += " -c unix_socket_directories=''"
+        log = root / "pg.log"
+        try:
+            subprocess.run(ctl + ["-l", str(log), "-o", options, "-w", "start"], check=True)
+        except subprocess.CalledProcessError:
+            if log.exists():
+                print(log.read_text(errors="replace")[-2000:], file=sys.stderr)
+            raise
         self.addCleanup(subprocess.run, ctl + ["-m", "fast", "-w", "stop"], check=True)
         conn = psycopg2.connect(host="127.0.0.1", port=dbport, user="eve", password=password, dbname="postgres")
         self.addCleanup(conn.close)

@@ -3,7 +3,7 @@ import React from "react";
 import { Link } from "react-router-dom";
 import { useRef, useEffect, useState, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
-import "./Dashboard.css";
+import "./dashboard.css";
 import {
   Send,
   Paperclip,
