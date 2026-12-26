@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 440" width="1160" height="440" role="img" aria-label="E.V.E. System Distributed Architecture Diagram">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#000A18"/>
+      <stop offset="100%" stop-color="#061B36"/>
+    </linearGradient>
+    <linearGradient id="cardBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#0B2A4F"/>
+      <stop offset="100%" stop-color="#051730"/>
+    </linearGradient>
+    <linearGradient id="cardMaster" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B3660"/>
+      <stop offset="100%" stop-color="#061D3A"/>
+    </linearGradient>
+    <marker id="arrowCyan" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#00B4D8"/>
+    </marker>
+    <marker id="arrowPink" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#FF4DC2"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="440" rx="18" fill="url(#bg)" stroke="#00B4D8" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="40" y="42" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#90E0EF" letter-spacing="1.4">E.V.E. SYSTEM ARCHITECTURE</text>
+  <line x1="40" y1="54" x2="1120" y2="54" stroke="#00B4D8" stroke-opacity="0.18"/>
+
+  <!-- Row 1: Client -> Nginx -> FastAPI -> Master Controller -->
+  <g transform="translate(40, 88)">
+    <rect width="205" height="92" rx="14" fill="url(#cardBlue)" stroke="#00B4D8" stroke-opacity="0.55" stroke-width="1.4"/>
+    <text x="18" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">React 19 Frontend</text>
+    <text x="18" y="52" font-family="Consolas, monospace" font-size="11.5" fill="#72EFDD">Vite 7 · Tailwind v4</text>
+    <text x="18" y="72" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">:5173 dev  |  :8000 prod</text>
+  </g>
+
+  <g transform="translate(295, 88)">
+    <rect width="180" height="92" rx="14" fill="url(#cardBlue)" stroke="#22C55E" stroke-opacity="0.55" stroke-width="1.4"/>
+    <text x="18" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Nginx Edge Proxy</text>
+    <text x="18" y="52" font-family="Consolas, monospace" font-size="11.5" fill="#86EFAC">eve-security-shield</text>
+    <text x="18" y="72" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Port :80</text>
+  </g>
+
+  <g transform="translate(525, 88)">
+    <rect width="225" height="92" rx="14" fill="url(#cardBlue)" stroke="#007AFF" stroke-opacity="0.65" stroke-width="1.4"/>
+    <text x="18" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">FastAPI Gateway</text>
+    <text x="18" y="52" font-family="Consolas, monospace" font-size="11.5" fill="#90E0EF">Auth · Tasks · Workspace</text>
+    <text x="18" y="72" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Port :8000 · /metrics</text>
+  </g>
+
+  <g transform="translate(800, 76)">
+    <rect width="320" height="116" rx="14" fill="url(#cardMaster)" stroke="#00E5FF" stroke-width="1.8"/>
+    <text x="20" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="15" font-weight="700" fill="#FFFFFF">Master Controller</text>
+    <text x="20" y="52" font-family="Consolas, monospace" font-size="11.5" fill="#72EFDD">IntelligentRouter · TaskPlanner</text>
+    <text x="20" y="72" font-family="Consolas, monospace" font-size="11" fill="#B8DCFF">Validator · Cache · Health Monitor</text>
+    <text x="20" y="94" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Port :8001 (X-Internal-Key)</text>
+  </g>
+
+  <!-- Connectors Row 1 -->
+  <line x1="245" y1="134" x2="291" y2="134" stroke="#00B4D8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="475" y1="134" x2="521" y2="134" stroke="#00B4D8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+  <line x1="750" y1="134" x2="796" y2="134" stroke="#00B4D8" stroke-width="2" marker-end="url(#arrowCyan)"/>
+
+  <!-- Row 2: Persistence & Observability (left) + Workers (right) -->
+  <!-- Observability & DB -->
+  <g transform="translate(40, 256)">
+    <rect width="205" height="116" rx="14" fill="url(#cardBlue)" stroke="#336791" stroke-width="1.5"/>
+    <text x="18" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">PostgreSQL</text>
+    <text x="18" y="52" font-family="Consolas, monospace" font-size="11.5" fill="#93C5FD">Jobs · Deadlines · Users</text>
+    <text x="18" y="74" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Durable task queue</text>
+    <text x="18" y="94" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Aiven / Local PG 16</text>
+  </g>
+
+  <g transform="translate(275, 256)">
+    <rect width="225" height="116" rx="14" fill="url(#cardBlue)" stroke="#F59E0B" stroke-opacity="0.6" stroke-width="1.5"/>
+    <text x="18" y="30" font-family="Segoe UI, system-ui, sans-serif" font-size="14" font-weight="700" fill="#FFFFFF">Observability Stack</text>
+    <text x="18" y="54" font-family="Consolas, monospace" font-size="11.5" fill="#FCD34D">Prometheus :9090</text>
+    <text x="18" y="74" font-family="Consolas, monospace" font-size="11.5" fill="#FDBA74">Grafana    :3001</text>
+    <text x="18" y="94" font-family="Consolas, monospace" font-size="11" fill="#8BB8E8">Authenticated /metrics</text>
+  </g>
+
+  <!-- Worker Group Box -->
+  <g transform="translate(530, 236)">
+    <rect width="590" height="162" rx="14" fill="#04152B" stroke="#FF14A5" stroke-opacity="0.45" stroke-width="1.4" stroke-dasharray="6 4"/>
+    <text x="18" y="24" font-family="Segoe UI, system-ui, sans-serif" font-size="11.5" font-weight="700" fill="#FF8AD4" letter-spacing="1">DISTRIBUTED WORKERS (eve-system-worker)</text>
+
+    <!-- Coding Worker -->
+    <g transform="translate(18, 40)">
+      <rect width="174" height="104" rx="12" fill="url(#cardBlue)" stroke="#00B4D8" stroke-width="1.4"/>
+      <text x="14" y="26" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Coding Worker</text>
+      <text x="14" y="48" font-family="Consolas, monospace" font-size="11" fill="#72EFDD">Port :5001</text>
+      <text x="14" y="68" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#B8DCFF">Code · Debug · Vision</text>
+      <text x="14" y="88" font-family="Consolas, monospace" font-size="10" fill="#7EA6CF">SQLite receipts</text>
+    </g>
+
+    <!-- Docs Worker -->
+    <g transform="translate(208, 40)">
+      <rect width="174" height="104" rx="12" fill="url(#cardBlue)" stroke="#FF4DC2" stroke-opacity="0.7" stroke-width="1.4"/>
+      <text x="14" y="26" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Docs Worker</text>
+      <text x="14" y="48" font-family="Consolas, monospace" font-size="11" fill="#FF9EDB">Port :5002</text>
+      <text x="14" y="68" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#F2D7EB">PDF · DOCX · Reports</text>
+      <text x="14" y="88" font-family="Consolas, monospace" font-size="10" fill="#D5A6C8">SQLite receipts</text>
+    </g>
+
+    <!-- Analysis Worker -->
+    <g transform="translate(398, 40)">
+      <rect width="174" height="104" rx="12" fill="url(#cardBlue)" stroke="#007AFF" stroke-width="1.4"/>
+      <text x="14" y="26" font-family="Segoe UI, system-ui, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">Analysis Worker</text>
+      <text x="14" y="48" font-family="Consolas, monospace" font-size="11" fill="#93C5FD">Port :5003</text>
+      <text x="14" y="68" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#CFE4FF">Reasoning · Research</text>
+      <text x="14" y="88" font-family="Consolas, monospace" font-size="10" fill="#8BB8E8">SQLite receipts</text>
+    </g>
+  </g>
+
+  <!-- Vertical/diagonal connectors from Row 1 to Row 2 -->
+  <path d="M 600 180 L 600 212 L 142 212 L 142 252" fill="none" stroke="#00B4D8" stroke-opacity="0.7" stroke-width="1.6" marker-end="url(#arrowCyan)"/>
+  <path d="M 638 180 L 638 222 L 388 222 L 388 252" fill="none" stroke="#F59E0B" stroke-opacity="0.75" stroke-width="1.6" marker-end="url(#arrowCyan)"/>
+  <line x1="960" y1="192" x2="960" y2="232" stroke="#FF4DC2" stroke-width="2" marker-end="url(#arrowPink)"/>
+
+  <!-- Footer caption -->
+  <text x="40" y="418" font-family="Segoe UI, system-ui, sans-serif" font-size="11" fill="#6F94BA">Master node registers remote workers over authenticated internal HTTP · Local single-PC mode pins worker source via runtime/worker submodule</text>
+</svg>
